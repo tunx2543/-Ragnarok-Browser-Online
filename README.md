@@ -10,6 +10,7 @@ Browser-first classic Ragnarok Online project targeting **Pre-Renewal**. The rep
 - Node HTTP API verifies access tokens against Supabase Auth and serves profile, published announcements, friend links, and linked-player presence.
 - Supabase secret key is server-only. The browser receives only the publishable key.
 - rAthena account/character gameplay data remains intended for MySQL/MariaDB, not Supabase.
+- Added a server-only MySQL adapter with read-only database health and linked-account lookup endpoints.
 
 ## Configure
 
@@ -35,7 +36,7 @@ In Supabase Dashboard → Authentication → URL Configuration, add the deployed
 
 ## Not implemented yet (do not treat as working)
 
-- rAthena MySQL connection/account provisioning and secure account linking.
+- rAthena account provisioning and secure account-link workflow (the current MySQL adapter is read-only).
 - rAthena login/char/map server configuration.
 - WebSocket-to-TCP proxy and packet-version compatibility.
 - roBrowserLegacy client integration.
