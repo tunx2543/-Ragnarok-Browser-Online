@@ -139,8 +139,12 @@ grfInput.addEventListener("change", async () => {
       if (file.size < 46) throw new Error("ไฟล์เล็กเกินไป ไม่ใช่ GRF header ที่สมบูรณ์");
       const header = await file.slice(0, 46).arrayBuffer();
       const bytes = new Uint8Array(header);
-      const signature = new TextDecoder().decode(bytes.slice(0, 15));
-      if (signature !== "Master of Magic") throw new Error("ไม่พบลายเซ็น Master of Magic");
+      const signatureBytes = bytes.slice(0, 15);
+      const signature = Array.from(signatureBytes, byte => String.fromCharCode(byte)).join("");
+      const hexPreview = Array.from(bytes.slice(0, 46), byte => byte.toString(16).padStart(2, "0")).join(" ");
+      if (signature !== "Master of Magic") {
+        throw new Error(`ไม่พบลายเซ็น GRF ที่ตำแหน่งเริ่มต้น · HEX: ${hexPreview}`);
+      }
       const view = new DataView(header);
       const tableOffset = view.getUint32(30, true);
       const seed = view.getUint32(34, true);
