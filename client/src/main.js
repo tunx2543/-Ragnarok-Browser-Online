@@ -22,6 +22,12 @@ app.innerHTML = `
         <p id="auth-message" role="status">กำลังตรวจสอบการตั้งค่าระบบ...</p>
       </form>
     </section>
+    <section class="asset-panel" id="asset-import">
+      <div class="auth-copy"><p class="eyebrow">CLIENT DATA</p><h2>ตรวจสอบไฟล์ GRF</h2><p>เลือก data.grf หรือ official_data.grf จากเครื่อง เพื่อตรวจหัวไฟล์และเวอร์ชันเบื้องต้น ไฟล์จะไม่ถูกอัปโหลด</p></div>
+      <label class="archive-picker" for="grf-files"><strong>＋ เลือกไฟล์ GRF</strong><small>รองรับ .grf และ .gpf · ตรวจเฉพาะข้อมูลส่วนหัว 46 ไบต์</small><input id="grf-files" type="file" accept=".grf,.gpf" multiple /></label>
+      <div id="grf-results" class="grf-results" aria-live="polite">ยังไม่ได้เลือกไฟล์</div>
+      <p class="asset-note">ขั้นตอนนี้ตรวจรูปแบบและเวอร์ชันเบื้องต้นเท่านั้น ยังไม่ได้แตกไฟล์ภาพ SPR/ACT หรือแผนที่ GND/GAT/RSW</p>
+    </section>
     <section class="account-panel" id="account-panel" hidden>
       <div><p class="eyebrow">SIGNED IN</p><h2 id="player-email"></h2><p id="link-status"></p></div>
       <button type="button" class="secondary" id="logout">ออกจากระบบ</button>
@@ -110,5 +116,51 @@ document.querySelector("#logout").addEventListener("click", async () => {
 });
 supabase?.auth.onAuthStateChange((_event, session) => {
   if (session) loadAccount(session).catch(() => {});
+});
+const grfInput = document.querySelector("#grf-files");
+const grfResults = document.querySelector("#grf-results");
+grfInput.addEventListener("change", async () => {
+  grfResults.replaceChildren();
+  const files = [...(grfInput.files || [])];
+  if (!files.length) {
+    grfResults.textContent = "ยังไม่ได้เลือกไฟล์";
+    return;
+  }
+  for (const file of files) {
+    const row = document.createElement("article");
+    row.className = "grf-result";
+    const name = document.createElement("strong");
+    name.textContent = file.name;
+    const detail = document.createElement("small");
+    detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · กำลังตรวจสอบ...`;
+    row.append(name, detail);
+    grfResults.append(row);
+    try {
+      if (file.size < 46) throw new Error("ไฟล์เล็กเกินไป ไม่ใช่ GRF header ที่สมบูรณ์");
+      const header = await file.slice(0, 46).arrayBuffer();
+      const bytes = new Uint8Array(header);
+      const signature = new TextDecoder().decode(bytes.slice(0, 15));
+      if (signature !== "Master of Magic") throw new Error("ไม่พบลายเซ็น Master of Magic");
+      const view = new DataView(header);
+      const tableOffset = view.getUint32(30, true);
+      const seed = view.getUint32(34, true);
+      const scrambledCount = view.getUint32(38, true);
+      const version = view.getUint32(42, true);
+      const count = scrambledCount - seed - 7;
+      const versionLabel = "0x" + version.toString(16).padStart(3, "0");
+      if (![0x101, 0x102, 0x103, 0x200].includes(version)) {
+        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · พบ header แต่เวอร์ชัน ${versionLabel} ยังไม่อยู่ในรายการที่รู้จัก`;
+        row.dataset.state = "warning";
+      } else if (tableOffset + 46 >= file.size || count < 0) {
+        throw new Error("ค่า offset หรือจำนวนไฟล์ใน header ไม่สมเหตุสมผล");
+      } else {
+        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ประมาณ ${count.toLocaleString()} รายการ · header ผ่าน`;
+        row.dataset.state = "ok";
+      }
+    } catch (error) {
+      detail.textContent = error.message;
+      row.dataset.state = "error";
+    }
+  }
 });
 refresh();
