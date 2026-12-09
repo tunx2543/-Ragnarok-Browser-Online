@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.grf
+*.gpf
+*.rgz
+*.spr
+*.act
+*.gat
+*.gnd
+*.rsw
+*.rsm
+*.lub
+*.log
+.DS_Store
