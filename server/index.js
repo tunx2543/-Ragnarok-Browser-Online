@@ -1,0 +1,108 @@
+import http from "node:http";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
+const port = Number(process.env.PORT || 3000);
+const supabaseUrl = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
+const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || "";
+const secretKey = process.env.SUPABASE_SECRET_KEY || "";
+
+const json = (res, status, data) => {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+  res.end(JSON.stringify(data));
+};
+async function supabase(pathname, { token, method = "GET", body, privileged = false } = {}) {
+  if (!supabaseUrl || !publishableKey || (privileged && !secretKey)) throw new Error("Supabase server environment is incomplete");
+  const headers = {
+    apikey: privileged ? secretKey : publishableKey,
+    Authorization: `Bearer ${privileged ? secretKey : (token || publishableKey)}`,
+    "Content-Type": "application/json"
+  };
+  const response = await fetch(`${supabaseUrl}${pathname}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }
+  if (!response.ok) {
+    const error = new Error(data?.msg || data?.message || data?.error_description || "Supabase request failed");
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+async function authenticate(req) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  if (!token) return null;
+  try {
+    const user = await supabase("/auth/v1/user", { token });
+    return user?.id ? { user, token } : null;
+  } catch { return null; }
+}
+async function readBody(req) {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 8192) throw new Error("Request body too large");
+  }
+  return raw ? JSON.parse(raw) : {};
+}
+async function api(req, res, url) {
+  if (url.pathname === "/api/health" && req.method === "GET") {
+    return json(res, 200, { ok: true, service: "ragnarok-browser-online-api", supabaseConfigured: Boolean(supabaseUrl && publishableKey && secretKey), rathenaConfigured: Boolean(process.env.RATHENA_DB_HOST && process.env.RATHENA_DB_USER && process.env.RATHENA_DB_PASSWORD) });
+  }
+  if (url.pathname === "/api/announcements" && req.method === "GET") {
+    try {
+      const rows = await supabase("/rest/v1/ro_announcements?select=id,title,body,published_at&published=eq.true&order=published_at.desc&limit=20", { privileged: true });
+      return json(res, 200, { announcements: rows || [] });
+    } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+  }
+  if (url.pathname.startsWith("/api/")) {
+    const auth = await authenticate(req);
+    if (!auth) return json(res, 401, { error: "กรุณาเข้าสู่ระบบใหม่" });
+    if (url.pathname === "/api/me" && req.method === "GET") {
+      try {
+        const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
+        return json(res, 200, { user: { id: auth.user.id, email: auth.user.email }, profile: rows?.[0] || null, rathenaLinked: Boolean(rows?.[0]?.rathena_account_id) });
+      } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+    }
+    if (url.pathname === "/api/friends" && req.method === "GET") {
+      try {
+        const uid = encodeURIComponent(auth.user.id);
+        const rows = await supabase(`/rest/v1/ro_friend_links?select=id,requester_id,addressee_id,status,created_at&or=(requester_id.eq.${uid},addressee_id.eq.${uid})&order=created_at.desc&limit=100`, { privileged: true });
+        return json(res, 200, { friends: rows || [] });
+      } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+    }
+    if (url.pathname === "/api/presence" && req.method === "POST") {
+      try {
+        const input = await readBody(req);
+        const state = ["online", "offline", "selecting_character"].includes(input.presence_state) ? input.presence_state : "online";
+        const profile = await supabase(`/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
+        if (!profile?.[0]?.rathena_account_id) return json(res, 409, { error: "บัญชียังไม่ได้เชื่อมกับ rAthena" });
+        await supabase("/rest/v1/ro_presence?on_conflict=user_id", { privileged: true, method: "POST", body: { user_id: auth.user.id, character_name: typeof input.character_name === "string" ? input.character_name.slice(0, 24) : null, map_name: typeof input.map_name === "string" ? input.map_name.slice(0, 32) : null, presence_state: state, last_seen_at: new Date().toISOString() } });
+        return json(res, 200, { ok: true });
+      } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+    }
+    return json(res, 404, { error: "ไม่พบ API endpoint" });
+  }
+  return json(res, 404, { error: "Not found" });
+}
+const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".ico":"image/x-icon" };
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (url.pathname.startsWith("/api/")) return await api(req, res, url);
+    const candidate = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
+    if (!candidate.startsWith(root + path.sep) && candidate !== root) return json(res, 403, { error: "Forbidden" });
+    let file = candidate;
+    try { if ((await stat(file)).isDirectory()) file = path.join(file, "index.html"); }
+    catch { file = path.join(root, "index.html"); }
+    const content = await readFile(file);
+    res.writeHead(200, { "content-type": mime[path.extname(file)] || "application/octet-stream" });
+    res.end(content);
+  } catch (error) {
+    json(res, 500, { error: "Internal server error" });
+  }
+});
+server.listen(port, "0.0.0.0", () => console.log(`Ragnarok Browser Online API listening on :${port}`));
