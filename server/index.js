@@ -17,9 +17,10 @@ async function supabase(pathname, { token, method = "GET", body, privileged = fa
   if (!supabaseUrl || !publishableKey || (privileged && !secretKey)) throw new Error("Supabase server environment is incomplete");
   const headers = {
     apikey: privileged ? secretKey : publishableKey,
-    Authorization: `Bearer ${privileged ? secretKey : (token || publishableKey)}`,
     "Content-Type": "application/json"
   };
+  if (!privileged) headers.Authorization = `Bearer ${token || publishableKey}`;
+  if (method === "POST" && pathname.includes("on_conflict=")) headers.Prefer = "resolution=merge-duplicates,return=minimal";
   const response = await fetch(`${supabaseUrl}${pathname}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const text = await response.text();
   let data = null;
@@ -50,7 +51,7 @@ async function readBody(req) {
 }
 async function api(req, res, url) {
   if (url.pathname === "/api/health" && req.method === "GET") {
-    return json(res, 200, { ok: true, service: "ragnarok-browser-online-api", supabaseConfigured: Boolean(supabaseUrl && publishableKey && secretKey), rathenaConfigured: Boolean(process.env.RATHENA_DB_HOST && process.env.RATHENA_DB_USER && process.env.RATHENA_DB_PASSWORD) });
+    return json(res, 200, { ok: true, service: "ragnarok-browser-online-api", supabaseConfigured: Boolean(supabaseUrl && publishableKey && secretKey), rathenaCredentialsPresent: Boolean(process.env.RATHENA_DB_HOST && process.env.RATHENA_DB_USER && process.env.RATHENA_DB_PASSWORD) });
   }
   if (url.pathname === "/api/announcements" && req.method === "GET") {
     try {
