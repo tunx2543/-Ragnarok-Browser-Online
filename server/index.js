@@ -2,6 +2,7 @@ import http from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkRathenaDatabase, findRathenaAccount } from "./rathena-db.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -67,6 +68,26 @@ async function api(req, res, url) {
         const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
         return json(res, 200, { user: { id: auth.user.id, email: auth.user.email }, profile: rows?.[0] || null, rathenaLinked: Boolean(rows?.[0]?.rathena_account_id) });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+    }
+    if (url.pathname === "/api/rathena/status" && req.method === "GET") {
+      try {
+        const status = await checkRathenaDatabase();
+        return json(res, 200, { connected: status.connected, databaseVersion: status.version });
+      } catch {
+        return json(res, 503, { connected: false, error: "เชื่อมต่อฐานข้อมูล rAthena ไม่สำเร็จ หรือยังไม่ได้ตั้งค่า MySQL" });
+      }
+    }
+    if (url.pathname === "/api/rathena/account" && req.method === "GET") {
+      try {
+        const profiles = await supabase("/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq." + encodeURIComponent(auth.user.id) + "&limit=1", { privileged: true });
+        const accountId = profiles?.[0]?.rathena_account_id;
+        if (!accountId) return json(res, 404, { linked: false, error: "บัญชี Supabase นี้ยังไม่ได้ผูกกับ rAthena" });
+        const account = await findRathenaAccount(accountId);
+        if (!account) return json(res, 404, { linked: true, accountFound: false, error: "ไม่พบบัญชีใน rAthena login table" });
+        return json(res, 200, { linked: true, accountFound: true, account: { account_id: account.account_id, userid: account.userid, sex: account.sex, group_id: account.group_id, state: account.state, lastlogin: account.lastlogin } });
+      } catch {
+        return json(res, 503, { error: "อ่านข้อมูลบัญชี rAthena ไม่สำเร็จ กรุณาตรวจสอบการตั้งค่าและโครงสร้างฐานข้อมูล" });
+      }
     }
     if (url.pathname === "/api/friends" && req.method === "GET") {
       try {
