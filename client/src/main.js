@@ -1,6 +1,7 @@
 import "./style.css";
 import { supabase, supabaseReady } from "./supabase.js";
 import { decodeGat, decodeGnd, decodeRsw, renderGatPreview, renderGndPreview } from "./ro-map-assets.js";
+import { decodeGrfEntryPayload } from "./grf-crypto.js";
 
 const app = document.querySelector("#app");
 app.innerHTML = `
@@ -228,16 +229,21 @@ async function readGrf200Table(file) {
 
 async function extractGrfEntry(file, entry) {
   if (!(entry.flags & 0x01)) throw new Error('รายการนี้ไม่ใช่ไฟล์ข้อมูล');
-  if (entry.flags & 0x06) throw new Error('ไฟล์นี้มีการเข้ารหัส MIXCRYPT/DES ซึ่งตัวอ่านเว็บรุ่นนี้ยังไม่ถอดรหัส');
+  if (!entry.realSize) return new ArrayBuffer(0);
   if (!entry.packedSize || entry.packedSize > 256 * 1024 * 1024) throw new Error('ขนาดไฟล์บีบอัดเกินขีดจำกัด');
-  if (!entry.realSize || entry.realSize > 512 * 1024 * 1024) throw new Error('ขนาดไฟล์หลังคลายบีบอัดเกินขีดจำกัด');
+  if (!entry.alignedSize || entry.alignedSize < entry.packedSize || entry.alignedSize > 256 * 1024 * 1024) throw new Error('ขนาดไฟล์แบบ aligned ไม่ถูกต้องหรือเกินขีดจำกัด');
+  if (entry.realSize > 512 * 1024 * 1024) throw new Error('ขนาดไฟล์หลังคลายบีบอัดเกินขีดจำกัด');
   const absoluteOffset = Number(entry.dataOffset) + 46;
-  if (!Number.isSafeInteger(absoluteOffset) || absoluteOffset < 46 || absoluteOffset + entry.packedSize > file.size) throw new Error('ตำแหน่งข้อมูลไฟล์อยู่นอก GRF');
-  const packed = await file.slice(absoluteOffset, absoluteOffset + entry.packedSize).arrayBuffer();
+  if (!Number.isSafeInteger(absoluteOffset) || absoluteOffset < 46 || absoluteOffset + entry.alignedSize > file.size) throw new Error('ตำแหน่งข้อมูลไฟล์อยู่นอก GRF');
+  // GRF stores aligned bytes on disk. rAthena decrypts the aligned buffer,
+  // then passes only packedSize bytes to zlib.
+  const aligned = await file.slice(absoluteOffset, absoluteOffset + entry.alignedSize).arrayBuffer();
+  const decoded = decodeGrfEntryPayload(aligned, entry.flags, entry.packedSize);
+  const packed = decoded.subarray(0, entry.packedSize);
   let output;
   try { output = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer(); }
-  catch { throw new Error('คลายบีบอัดไม่สำเร็จ อาจเป็นไฟล์เข้ารหัสหรือรูปแบบที่ยังไม่รองรับ'); }
-  if (output.byteLength !== entry.realSize) throw new Error('ขนาดหลังคลายบีบอัดไม่ตรงกัน');
+  catch { throw new Error('คลายบีบอัดไม่สำเร็จ: อาจเป็นข้อมูล LZMA, การเข้ารหัสเฉพาะไคลเอนต์ หรือไฟล์เสีย'); }
+  if (output.byteLength !== entry.realSize) throw new Error(`ขนาดหลังคลายบีบอัดไม่ตรงกัน: คาด ${entry.realSize.toLocaleString()} ได้ ${output.byteLength.toLocaleString()} ไบต์`);
   return output;
 }
 
