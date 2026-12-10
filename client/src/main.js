@@ -23,10 +23,10 @@ app.innerHTML = `
       </form>
     </section>
     <section class="asset-panel" id="asset-import">
-      <div class="auth-copy"><p class="eyebrow">CLIENT DATA</p><h2>ตรวจสอบไฟล์ GRF</h2><p>เลือก data.grf หรือ official_data.grf จากเครื่อง เพื่อตรวจหัวไฟล์และเวอร์ชันเบื้องต้น ไฟล์จะไม่ถูกอัปโหลด</p></div>
-      <label class="archive-picker" for="grf-files"><strong>＋ เลือกไฟล์ GRF</strong><small>รองรับ .grf และ .gpf · ตรวจเฉพาะข้อมูลส่วนหัว 46 ไบต์</small><input id="grf-files" type="file" accept=".grf,.gpf" multiple /></label>
+      <div class="auth-copy"><p class="eyebrow">CLIENT DATA</p><h2>ตรวจสอบไฟล์ GRF</h2><p>เลือก data.grf และ official_data.grf จากเครื่องเพื่อค้นหาและดึงไฟล์ต้นฉบับเป็นรายไฟล์ในเบราว์เซอร์ ข้อมูล GRF จะไม่ถูกอัปโหลด</p></div>
+      <label class="archive-picker" for="grf-files"><strong>＋ เลือกไฟล์ GRF</strong><small>รองรับเลือกหลายไฟล์พร้อมกัน · อ่านรายการและดึงไฟล์ที่เลือก</small><input id="grf-files" type="file" accept=".grf,.gpf" multiple /></label>
       <div id="grf-results" class="grf-results" aria-live="polite">ยังไม่ได้เลือกไฟล์</div>
-      <p class="asset-note">ขั้นตอนนี้ตรวจรูปแบบและเวอร์ชันเบื้องต้นเท่านั้น ยังไม่ได้แตกไฟล์ภาพ SPR/ACT หรือแผนที่ GND/GAT/RSW</p>
+      <p class="asset-note">ไฟล์ต้นฉบับยังอยู่ในเครื่อง ระบบคลายบีบอัดเฉพาะไฟล์ที่กดดาวน์โหลด ส่วนไฟล์เข้ารหัสจะแจ้งแยก</p>
     </section>
     <section class="account-panel" id="account-panel" hidden>
       <div><p class="eyebrow">SIGNED IN</p><h2 id="player-email"></h2><p id="link-status"></p></div>
@@ -225,7 +225,25 @@ async function readGrf200Table(file) {
   return { entries, fileCount, compressedSize, decompressedSize, tableStart };
 }
 
-function renderGrfEntries(container, entries, query = "") {
+async function extractGrfEntry(file, entry) {
+  if (!(entry.flags & 0x01)) throw new Error('รายการนี้ไม่ใช่ไฟล์ข้อมูล');
+  if (entry.flags & 0x06) throw new Error('ไฟล์นี้มีการเข้ารหัส MIXCRYPT/DES ซึ่งตัวอ่านเว็บรุ่นนี้ยังไม่ถอดรหัส');
+  if (!entry.packedSize || entry.packedSize > 256 * 1024 * 1024) throw new Error('ขนาดไฟล์บีบอัดเกินขีดจำกัด');
+  if (!entry.realSize || entry.realSize > 512 * 1024 * 1024) throw new Error('ขนาดไฟล์หลังคลายบีบอัดเกินขีดจำกัด');
+  const absoluteOffset = Number(entry.dataOffset) + 46;
+  if (!Number.isSafeInteger(absoluteOffset) || absoluteOffset < 46 || absoluteOffset + entry.packedSize > file.size) throw new Error('ตำแหน่งข้อมูลไฟล์อยู่นอก GRF');
+  const packed = await file.slice(absoluteOffset, absoluteOffset + entry.packedSize).arrayBuffer();
+  let output;
+  try { output = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer(); }
+  catch { throw new Error('คลายบีบอัดไม่สำเร็จ อาจเป็นไฟล์เข้ารหัสหรือรูปแบบที่ยังไม่รองรับ'); }
+  if (output.byteLength !== entry.realSize) throw new Error('ขนาดหลังคลายบีบอัดไม่ตรงกัน');
+  return output;
+}
+
+function safeDownloadName(path) {
+  return path.replace(/\\\\/g, '/').split('/').pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, '_') || 'grf-entry.bin';
+}
+function renderGrfEntries(container, entries, file, query = "") {
   const normalized = query.trim().toLowerCase();
   const matches = normalized ? entries.filter(entry => entry.name.toLowerCase().includes(normalized)) : entries;
   const visible = matches.slice(0, 100);
@@ -240,7 +258,31 @@ function renderGrfEntries(container, entries, query = "") {
     path.textContent = entry.name;
     const meta = document.createElement("small");
     meta.textContent = `${entry.realSize.toLocaleString()} bytes · flag 0x${entry.flags.toString(16).padStart(2, "0")}`;
-    item.append(path, meta);
+    const download = document.createElement('button');
+    download.type = 'button';
+    download.className = 'grf-download';
+    download.textContent = 'ดึงไฟล์';
+    download.disabled = !(entry.flags & 0x01) || Boolean(entry.flags & 0x06);
+    download.title = download.disabled ? 'เป็น directory หรือไฟล์เข้ารหัส' : 'คลายบีบอัดและบันทึกไฟล์นี้ลงเครื่อง';
+    download.addEventListener('click', async () => {
+      download.disabled = true;
+      download.textContent = 'กำลังดึง...';
+      try {
+        const data = await extractGrfEntry(file, entry);
+        const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = safeDownloadName(entry.name);
+        anchor.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        download.textContent = 'บันทึกแล้ว';
+      } catch (error) {
+        download.textContent = 'ดึงไม่สำเร็จ';
+        download.title = error.message;
+        meta.textContent += ' · ' + error.message;
+      } finally { download.disabled = false; }
+    });
+    item.append(path, meta, download);
     container.append(item);
   }
 }
@@ -266,9 +308,9 @@ function addGrfTableButton(row, file, version = 0x300) {
       search.className = "grf-search";
       const list = document.createElement("div");
       list.className = "grf-entry-list";
-      search.addEventListener("input", () => renderGrfEntries(list, result.entries, search.value));
+      search.addEventListener("input", () => renderGrfEntries(list, result.entries, file, search.value));
       output.replaceChildren(summary, search, list);
-      renderGrfEntries(list, result.entries);
+      renderGrfEntries(list, result.entries, file);
       button.textContent = "อ่าน File Table สำเร็จ";
       row.dataset.state = "ok";
     } catch (error) {
