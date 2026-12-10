@@ -269,8 +269,9 @@ function decodeSpr(buffer) {
         if (value === 0) {
           if (pos >= end) throw new Error("RLE SPR จบกลางชุด");
           const run = bytes[pos++];
-          if (!run || out + run > pixelCount) throw new Error("RLE SPR มีจำนวนพิกเซลผิดปกติ");
-          out += run;
+          const zeroRun = run === 0 ? 2 : run;
+          if (out + zeroRun > pixelCount) throw new Error("RLE SPR มีจำนวนพิกเซลผิดปกติ");
+          out += zeroRun;
         } else {
           if (out >= pixelCount) throw new Error("RLE SPR มีข้อมูลเกินขนาดภาพ");
           indices[out++] = value;
