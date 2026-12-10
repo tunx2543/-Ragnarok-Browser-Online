@@ -318,7 +318,8 @@ document.querySelector("#ro-library-import").addEventListener("click", async () 
     const result = await importRoAssetZips(files, info => {
       const pct = Math.round(info.done / info.total * 100);
       fill.style.width = pct + "%";
-      progress.textContent = `อัปโหลด ${info.done.toLocaleString()} / ${info.total.toLocaleString()} · ${info.path}`;
+      const stageLabel = info.stage === "uploading" ? "กำลังส่งไฟล์ขึ้น Storage" : info.stage === "manifest" ? "กำลังบันทึกทะเบียน" : "ตรวจสอบไฟล์";
+      progress.textContent = `${stageLabel} · ${info.done.toLocaleString()} / ${info.total.toLocaleString()} · ${info.path}`;
     });
     const records = await fetchRoAssetManifest();
     const count = vfs.mountAssetLibrary(records);
