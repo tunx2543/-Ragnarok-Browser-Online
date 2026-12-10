@@ -383,7 +383,7 @@ function decodeAct(buffer) {
       }
       frames.push({ layers, eventId, anchors });
     }
-    totalFrames += frameCount; actions.push({ frames, interval: 0.1 });
+    totalFrames += frameCount; actions.push({ frames, interval: 6 });
   }
   const events = [];
   if (version >= 0x0201) {
@@ -399,7 +399,7 @@ function decodeAct(buffer) {
     need(actionCount * 4, "frame intervals");
     for (let i = 0; i < actionCount; i++) {
       const interval = view.getFloat32(pos, true); pos += 4;
-      actions[i].interval = Number.isFinite(interval) && interval > 0 ? interval : 0.1;
+      actions[i].interval = Number.isFinite(interval) && interval > 0 ? interval : 6;
     }
   }
   return { version, actions, events, bytesRead: pos };
@@ -461,7 +461,7 @@ function renderActPreview(host, act, spr) {
   frameSelect.addEventListener("change", () => { frameIndex = Number(frameSelect.value); renderActFrame(view, act, spr, actionIndex, frameIndex); });
   controls.append(actionSelect, frameSelect, play);
   host.replaceChildren(controls, view); draw();
-  const note = document.createElement("small"); note.textContent = "ACT " + (act.version >> 8) + "." + ((act.version & 255) / 10).toFixed(1) + " · " + act.actions.length + " actions · " + act.events.length + " events";
+  const note = document.createElement("small"); note.textContent = "ACT " + ((act.version >> 8) + ((act.version & 255) / 10)).toFixed(1) + " · " + act.actions.length + " actions · " + act.events.length + " events";
   host.prepend(note);
 }
 function safeDownloadName(path) {
@@ -574,6 +574,24 @@ function renderGrfEntries(container, entries, file, query = "") {
         preview.disabled = true; preview.textContent = "กำลังอ่าน SPR...";
         try { const raw = await extractGrfEntry(file, entry); const decoded = decodeSpr(raw); renderSprPreview(previewHost, decoded); preview.textContent = "ซ่อน/อ่านภาพ SPR"; }
         catch (error) { preview.textContent = "อ่าน SPR ไม่สำเร็จ"; preview.title = error.message; meta.textContent += " · " + error.message; }
+        finally { preview.disabled = false; }
+      });
+      item.append(preview, previewHost);
+    }
+    if (/\.act$/i.test(entry.name)) {
+      const preview = document.createElement("button"); preview.type = "button"; preview.className = "grf-download"; preview.textContent = "ดูแอนิเมชัน ACT + SPR";
+      const previewHost = document.createElement("div"); previewHost.className = "grf-spr-preview";
+      preview.addEventListener("click", async () => {
+        preview.disabled = true; preview.textContent = "กำลังจับคู่ ACT/SPR...";
+        try {
+          const sprName = entry.name.replace(/\.act$/i, ".spr").toLowerCase();
+          const sprEntry = entries.find(candidate => candidate.name.toLowerCase() === sprName);
+          if (!sprEntry) throw new Error("ไม่พบไฟล์ SPR ชื่อเดียวกันใน GRF นี้");
+          const [actRaw, sprRaw] = await Promise.all([extractGrfEntry(file, entry), extractGrfEntry(file, sprEntry)]);
+          const act = decodeAct(actRaw), spr = decodeSpr(sprRaw);
+          renderActPreview(previewHost, act, spr);
+          preview.textContent = "โหลด ACT/SPR แล้ว";
+        } catch (error) { preview.textContent = "อ่าน ACT ไม่สำเร็จ"; preview.title = error.message; meta.textContent += " · " + error.message; }
         finally { preview.disabled = false; }
       });
       item.append(preview, previewHost);
