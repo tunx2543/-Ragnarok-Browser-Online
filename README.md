@@ -12,6 +12,25 @@ Browser-first classic Ragnarok Online project targeting **Pre-Renewal**. The rep
 - rAthena account/character gameplay data remains intended for MySQL/MariaDB, not Supabase.
 - Added a server-only MySQL adapter with read-only database health and linked-account lookup endpoints.
 
+## Local GRF and map asset inspection
+
+The browser asset explorer reads the selected GRF files locally; the archive is not uploaded.
+
+- GRF file table readers: Event Horizon 0x300 and classic 0x200.
+- SPR previews: indexed/RLE and RGBA sprite data; ACT previews pair an ACT file with a same-path SPR.
+- GAT navigation preview: versions 1.2 and 1.3, with walkable, blocked, cliff, and water tile classification.
+- GND inspection: versions 1.7–1.9, ground cube dimensions, surface references, texture paths, lightmap counts, and a surface-index overview.
+- RSW scene inspection: versions 1.9 and 2.1, including model placements, dynamic lights, audio sources, and particle emitters.
+- A combined map action on a GAT entry pairs same-basename GND and RSW files from the same selected GRF.
+
+Important limitations:
+- GRF entries marked encrypted are skipped by the current extraction path.
+- The GND overview is a surface/texture-index visualization, not the original textured 3D ground render; diffuse textures, UV rendering, and lightmaps still need to be connected.
+- RSW 2.2+ build-header variants are reported as unsupported by the current scene-object decoder.
+- These tools inspect original assets; they do not yet create a playable game scene or connect the client to rAthena.
+
+Run the parser regression tests with `npm test`. The GitHub Actions workflow runs those tests before `npm run build`.
+
 ## Configure
 
 Copy `.env.example` to `.env` and fill in:
@@ -25,8 +44,9 @@ For local development, run the API and Vite in separate terminals:
 
 For production:
 1. `npm install`
-2. `npm run build`
-3. `npm start`
+2. `npm test`
+3. `npm run build`
+4. `npm start`
 
 The production server serves `dist/` and the `/api/*` routes on the configured `PORT`.
 
