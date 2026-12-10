@@ -1,4 +1,5 @@
 import { extractGrfEntry, normalizeGrfPath, readGrfTable } from "./grf-reader.js";
+import { downloadRoAsset } from "./ro-asset-library.js";
 import {
   getCachedArchiveIndex,
   getCachedAsset,
@@ -87,6 +88,20 @@ export class GrfVirtualFileSystem {
     return mountedInfo;
   }
 
+  mountAssetLibrary(records = []) {
+    const archive = { key: "supabase-ro-asset-library", kind: "remote", file: { name: "Supabase Asset Library" }, entries: [], version: 0 };
+    for (const record of records) {
+      const name = normalizeGrfPath(record.path);
+      if (!name || !record.storage_path) continue;
+      const entry = { name, flags: 0x01, realSize: Number(record.size_bytes) || 0, storagePath: record.storage_path };
+      archive.entries.push(entry);
+    }
+    this.archives = this.archives.filter(item => item.key !== archive.key);
+    this.archives.unshift(archive);
+    this._indexArchive(archive);
+    return archive.entries.length;
+  }
+
   _indexArchive(archive) {
     for (const entry of archive.entries) {
       if (!(entry.flags & 0x01)) continue;
@@ -167,7 +182,7 @@ export class GrfVirtualFileSystem {
 
     const task = (async () => {
       try {
-        const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
+        if (archive.kind === "remote") return downloadRoAsset(entry.storagePath);\n        const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
         if (cached) return cached;
         const data = await extractGrfEntry(archive.file, entry);
         putCachedAsset(archive.key, entry.name, data).catch(() => {});
