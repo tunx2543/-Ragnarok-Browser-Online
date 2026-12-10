@@ -2,6 +2,7 @@ import { decodeGat, decodeGnd, decodeImageAsset, decodeRsw, renderGatPreview, re
 import { decodeRsm, renderRsmWireframe } from "./ro-model-assets.js";
 import { decodeAct, decodeSpr, sprSpriteCanvas } from "./ro-sprite-assets.js";
 import { normalizeGrfPath } from "./grf-reader.js";
+import { fetchRoAssetManifest } from "./ro-asset-library.js";
 
 function safeDownloadName(path) {
   return path.replace(/\\/g, "/").split("/").pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, "_") || "grf-entry.bin";
@@ -284,23 +285,52 @@ export function renderGrfInspector(container, vfs) {
   const batchButton = document.createElement("button");
   batchButton.type = "button";
   batchButton.className = "grf-batch-button";
-  batchButton.textContent = "ดาวน์โหลดไฟล์ที่ค้นพบเป็น ZIP (สูงสุด 30 รายการ)";
+  batchButton.textContent = "กำลังตรวจสอบคลังไฟล์...";
+  batchButton.disabled = true;
 
+  const inventoryStatus = document.createElement("p");
+  inventoryStatus.className = "grf-summary";
+  inventoryStatus.textContent = "กำลังเทียบรายการใน GRF กับคลังถาวร...";
   const list = document.createElement("div");
   list.className = "grf-entry-list";
 
-  let currentMatches = [];
+  let knownAssets = new Map();
+  let inventoryReady = false;
+  let currentMissing = [];
+  let batchOffset = 0;
+  let batchNumber = 1;
+
+  const updateDownloadButton = () => {
+    const remaining = Math.max(0, currentMissing.length - batchOffset);
+    batchButton.disabled = !inventoryReady || remaining === 0;
+    batchButton.textContent = remaining
+      ? `ดาวน์โหลดไฟล์ที่ยังไม่มี · ชุด ${batchNumber} (${Math.min(30, remaining)} ไฟล์)`
+      : "ไม่มีไฟล์ที่ขาดในผลการค้นหานี้";
+    inventoryStatus.textContent = inventoryReady
+      ? `ผลค้นหา ${vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER).length.toLocaleString()} ไฟล์ · มีแล้ว ${Math.max(0, vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER).length - currentMissing.length).toLocaleString()} · ยังไม่มี/ขนาดเปลี่ยน ${currentMissing.length.toLocaleString()} · แสดงรายการที่ยังไม่มีเท่านั้น`
+      : "กำลังตรวจสอบคลังถาวร...";
+  };
 
   const renderList = () => {
     const q = search.value.trim();
-    currentMatches = vfs.findEntries(q, 80);
+    const matches = vfs.findEntries(q, Number.MAX_SAFE_INTEGER);
+    currentMissing = matches.filter(({ entry }) => {
+      const path = normalizeGrfPath(entry.name).toLowerCase();
+      const storedSize = knownAssets.get(path);
+      return storedSize === undefined || storedSize !== Number(entry.realSize);
+    });
     list.replaceChildren();
-    if (!currentMatches.length) {
-      list.textContent = "ไม่พบรายการที่ตรงกัน";
+    updateDownloadButton();
+    if (!inventoryReady) {
+      list.textContent = "กำลังอ่านรายการคลังถาวร...";
+      return;
+    }
+    if (!currentMissing.length) {
+      list.textContent = "ไม่พบไฟล์ที่ยังขาดในคลังสำหรับคำค้นนี้";
       return;
     }
 
-    for (const ref of currentMatches) {
+    for (const ref of currentMissing.slice(0, 80)) {
       const { archive, entry } = ref;
       const item = document.createElement("div");
       item.className = "grf-entry";
@@ -413,7 +443,7 @@ export function renderGrfInspector(container, vfs) {
   };
 
   batchButton.addEventListener("click", async () => {
-    const subset = currentMatches.slice(0, 30);
+    const subset = currentMissing.slice(batchOffset, batchOffset + 30);
     if (!subset.length) return;
     batchButton.disabled = true;
     try {
@@ -423,16 +453,31 @@ export function renderGrfInspector(container, vfs) {
         const { archive, entry } = subset[i];
         files.push({ name: entry.name, data: await vfs.readEntry(archive, entry) });
       }
-      downloadBlob(makeStoredZip(files), "ro-grf-extract.zip");
-      batchButton.textContent = "ดาวน์โหลด ZIP แล้ว";
+      downloadBlob(makeStoredZip(files), `ro-grf-missing-${String(batchNumber).padStart(3, "0")}.zip`);
+      batchOffset += subset.length;
+      batchNumber++;
     } catch (err) {
       batchButton.textContent = "ผิดพลาด: " + err.message;
     } finally {
-      batchButton.disabled = false;
+      updateDownloadButton();
     }
   });
 
-  search.addEventListener("input", renderList);
-  container.append(summary, search, quick, batchButton, list);
-  renderList();
+  search.addEventListener("input", () => {
+    batchOffset = 0;
+    batchNumber = 1;
+    renderList();
+  });
+  container.append(summary, search, quick, inventoryStatus, batchButton, list);
+  (async () => {
+    try {
+      const records = await fetchRoAssetManifest();
+      knownAssets = new Map(records.map(row => [normalizeGrfPath(row.path).toLowerCase(), Number(row.size_bytes)]));
+      inventoryReady = true;
+      renderList();
+    } catch (error) {
+      inventoryStatus.textContent = "อ่านคลังถาวรไม่ได้: " + error.message + " · กรุณาเข้าสู่ระบบก่อนตรวจไฟล์ซ้ำ";
+      batchButton.textContent = "ตรวจคลังถาวรไม่สำเร็จ";
+    }
+  })();
 }
