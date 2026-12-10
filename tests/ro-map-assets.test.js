@@ -57,6 +57,51 @@ function makeGnd17() {
   return bytes;
 }
 
+function makeRsw26(buildNumber) {
+  const hasBuild162ModelFlag = buildNumber >= 162;
+  const headerOffset = 11; // GRSW/version + uint32 build + uint8 render flag
+  const fileTableSize = 160;
+  const lightSize = 36;
+  const shadowSize = 4;
+  const boundsSize = 16;
+  const objectBlockSize = 4 + (hasBuild162ModelFlag ? 53 : 52) + 196;
+  const bytes = new Uint8Array(headerOffset + fileTableSize + lightSize + shadowSize + boundsSize + 4 + objectBlockSize);
+  putText(bytes, 0, "GRSW", 4);
+  bytes[4] = 2;
+  bytes[5] = 6;
+  const view = new DataView(bytes.buffer);
+  putU32(view, 6, buildNumber);
+  bytes[10] = 1;
+  let offset = headerOffset;
+  putText(bytes, offset, "prontera.ini", 40); offset += 40;
+  putText(bytes, offset, "prontera.gnd", 40); offset += 40;
+  putText(bytes, offset, "prontera.gat", 40); offset += 40;
+  putText(bytes, offset, "prontera.scr", 40); offset += 40;
+  // RSW 2.6 water configuration is stored in GND, so lighting follows the file table.
+  putI32(view, offset, 45);
+  putI32(view, offset + 4, 45);
+  [1, 1, 1].forEach((v, i) => putF32(view, offset + 8 + i * 4, v));
+  [0.3, 0.3, 0.3].forEach((v, i) => putF32(view, offset + 20 + i * 4, v));
+  offset += lightSize;
+  putF32(view, offset, 0.5); offset += shadowSize;
+  [-500, 500, -500, 500].forEach((v, i) => putI32(view, offset + i * 4, v));
+  offset += boundsSize;
+  putU32(view, offset, 1); offset += 4;
+  putU32(view, offset, 1); offset += 4;
+  putText(bytes, offset, "tree_instance", 40);
+  putI32(view, offset + 40, 2);
+  putF32(view, offset + 44, 100);
+  putI32(view, offset + 48, 0);
+  if (hasBuild162ModelFlag) bytes[offset + 52] = 7;
+  offset += hasBuild162ModelFlag ? 53 : 52;
+  putText(bytes, offset, "prontera_tree.rsm", 80);
+  putText(bytes, offset + 80, "root", 80);
+  [10, 20, 30].forEach((v, i) => putF32(view, offset + 160 + i * 4, v));
+  [0, 0, 0].forEach((v, i) => putF32(view, offset + 172 + i * 4, v));
+  [1, 1, 1].forEach((v, i) => putF32(view, offset + 184 + i * 4, v));
+  return bytes;
+}
+
 function makeRsw21() {
   // Real RSW 2.1 layout:
   // 6 (GRSW + ver) + 160 (ini/gnd/gat/scr) + 24 (water) + 36 (light) + 16 (bounds) + 4 (objCount) + 4 (type) + 248 (model) = 498 bytes
@@ -126,6 +171,26 @@ test("RSW 2.1 reads header map links, animated model name and world position", (
   assert.equal(map.objectCounts.model, 1);
   assert.equal(map.objects[0].model, "prontera_tree.rsm");
   assert.deepEqual(map.objects[0].position, [10, 20, 30]);
+});
+
+test("RSW 2.6 build 161 reads the header without legacy water fields", () => {
+  const map = decodeRsw(makeRsw26(161));
+  assert.equal(map.version, "2.6");
+  assert.equal(map.buildNumber, 161);
+  assert.equal(map.unknownRenderFlag, 1);
+  assert.equal(map.water.level, 0);
+  assert.equal(map.files.gnd, "prontera.gnd");
+  assert.equal(map.objects[0].model, "prontera_tree.rsm");
+  assert.equal(map.objects[0].position[2], 30);
+  assert.equal(map.objects[0].modelFlags, 0);
+});
+
+test("RSW 2.6 build 162 reads the extra animated-model flag byte", () => {
+  const map = decodeRsw(makeRsw26(162));
+  assert.equal(map.buildNumber, 162);
+  assert.equal(map.objects[0].modelFlags, 7);
+  assert.equal(map.objects[0].model, "prontera_tree.rsm");
+  assert.equal(map.objects[0].node, "root");
 });
 
 test("TGA 24-bit true-color decoder converts BGR pixels to RGBA", () => {
