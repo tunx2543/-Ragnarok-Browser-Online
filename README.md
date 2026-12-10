@@ -24,12 +24,12 @@ The browser asset explorer reads the selected GRF files locally; the archive is 
 - A combined map action on a GAT entry pairs same-basename GND and RSW files from the same selected GRF.
 
 Important limitations:
-- GRF entries marked encrypted are skipped by the current extraction path.
+- Legacy GRF entry encryption flags (MIXCRYPT and header-DES) are decoded with the rAthena-compatible transform before zlib extraction. Newer client-specific Gravity encryption/GSF keys and LZMA-compressed entries are not yet supported.
 - The GND overview is a surface/texture-index visualization, not the original textured 3D ground render; diffuse textures, UV rendering, and lightmaps still need to be connected.
 - RSW 2.2+ build-header variants are reported as unsupported by the current scene-object decoder.
 - These tools inspect original assets; they do not yet create a playable game scene or connect the client to rAthena.
 
-Run the parser regression tests with `npm test`. The GitHub Actions workflow runs those tests before `npm run build`.
+Run the parser regression tests with `npm test`. The GitHub Actions workflow runs parser and GRF-crypto regression tests before `npm run build`. These synthetic tests do not replace verification against entries extracted from the user's actual GRF archives.
 
 ## Configure
 
