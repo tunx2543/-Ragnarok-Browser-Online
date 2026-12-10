@@ -303,6 +303,8 @@ document.querySelector("#grf-files").addEventListener("change", async event => {
     await refreshCacheStatus();
     updateCharPreview();
     renderCharacterList();
+    // Refresh the inspector after GRF mounting so category filters never stay on the pre-mount empty state.
+    renderGrfInspector(document.querySelector("#grf-inspector-host"), vfs);
   } catch (err) {
     const card = document.createElement("div");
     card.className = "grf-result";
