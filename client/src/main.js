@@ -7,6 +7,7 @@ import { RoWebSocketClient } from "./ws-client.js";
 import { RoGameHud } from "./game-hud.js";
 import { renderGrfInspector } from "./grf-inspector.js";
 import { sprSpriteCanvas } from "./ro-sprite-assets.js";
+import { importRoAssetZips, fetchRoAssetManifest } from "./ro-asset-library.js";
 import {
   clearAssetCache,
   getAssetCacheStats,
@@ -61,6 +62,20 @@ app.innerHTML = `
           <div class="grf-cache-tools">
             <span id="grf-cache-status" role="status">กำลังตรวจสอบพื้นที่ Cache...</span>
             <button type="button" id="grf-cache-clear" class="btn-secondary">ล้าง Cache</button>
+          </div>
+          <div class="grf-cache-tools" style="display:grid;justify-content:stretch">
+            <strong style="color:#e6c687">คลัง Asset ถาวร (Supabase)</strong>
+            <span id="ro-library-status" role="status">เข้าสู่ระบบเพื่อโหลดคลัง Asset ถาวร</span>
+            <label class="archive-picker" id="ro-library-picker" for="ro-library-zips" hidden>
+              <strong>＋ เลือก ZIP Asset ทั้ง 6 ชุดจาก Downloads</strong>
+              <small>นำเข้า SPR / ACT / MAP / RSM / Texture และไฟล์ข้อมูล · อัปโหลดแยกไฟล์ ไม่ส่ง GRF ต้นฉบับ</small>
+              <input id="ro-library-zips" type="file" accept=".zip,application/zip" multiple />
+            </label>
+            <div class="progress-wrap" id="ro-library-progress-wrap" hidden>
+              <div class="progress-bar"><div class="progress-fill" id="ro-library-progress-fill"></div></div>
+              <small id="ro-library-progress-text"></small>
+            </div>
+            <button type="button" id="ro-library-import" class="btn-primary" hidden>นำเข้า ZIP เข้า Asset Library ถาวร</button>
           </div>
         </article>
 
@@ -266,6 +281,56 @@ document.querySelector("#grf-cache-clear").addEventListener("click", async e => 
 });
 
 requestPersistentStorage().finally(refreshCacheStatus);
+
+// Persistent shared Ragnarok asset library (Supabase Storage).
+async function loadPersistentAssetLibrary() {
+  const status = document.querySelector("#ro-library-status");
+  try {
+    const records = await fetchRoAssetManifest();
+    const count = vfs.mountAssetLibrary(records);
+    status.textContent = count
+      ? `คลังถาวรพร้อมใช้ ${count.toLocaleString()} ไฟล์ · โหลดจาก Supabase อัตโนมัติ`
+      : "ยังไม่มี Asset ในคลังถาวร — GM สามารถนำเข้า ZIP ได้";
+    const { data: { user } } = await supabase.auth.getUser();
+    const isGm = (user?.email || "").toLowerCase() === "ffsmilepay53@gmail.com";
+    document.querySelector("#ro-library-picker").hidden = !isGm;
+    document.querySelector("#ro-library-import").hidden = !isGm;
+    updateCharPreview();
+  } catch (error) {
+    status.textContent = "โหลดคลังถาวรไม่สำเร็จ: " + error.message;
+  }
+}
+
+document.querySelector("#ro-library-import").addEventListener("click", async () => {
+  const input = document.querySelector("#ro-library-zips");
+  const files = [...(input.files || [])];
+  const status = document.querySelector("#ro-library-status");
+  const wrap = document.querySelector("#ro-library-progress-wrap");
+  const fill = document.querySelector("#ro-library-progress-fill");
+  const progress = document.querySelector("#ro-library-progress-text");
+  if (!files.length) { status.textContent = "กรุณาเลือก ZIP ทั้ง 6 ชุดก่อน"; return; }
+  const button = document.querySelector("#ro-library-import");
+  button.disabled = true;
+  wrap.hidden = false;
+  fill.style.width = "0%";
+  status.textContent = "กำลังแตก ZIP และนำเข้าไฟล์ต้นฉบับ...";
+  try {
+    const result = await importRoAssetZips(files, info => {
+      const pct = Math.round(info.done / info.total * 100);
+      fill.style.width = pct + "%";
+      progress.textContent = `อัปโหลด ${info.done.toLocaleString()} / ${info.total.toLocaleString()} · ${info.path}`;
+    });
+    const records = await fetchRoAssetManifest();
+    const count = vfs.mountAssetLibrary(records);
+    status.textContent = `นำเข้าสำเร็จ ${result.count.toLocaleString()} ไฟล์ (${(result.bytes / 1048576).toFixed(1)} MB) · คลังถาวรพร้อมใช้ ${count.toLocaleString()} ไฟล์`;
+    updateCharPreview();
+    input.value = "";
+  } catch (error) {
+    status.textContent = "นำเข้าไม่ครบ: " + error.message + " · สามารถเลือก ZIP เดิมแล้วนำเข้าซ้ำได้";
+  } finally {
+    button.disabled = false;
+  }
+});
 
 // GRF Mounting
 document.querySelector("#grf-files").addEventListener("change", async event => {
@@ -546,7 +611,7 @@ function enterWorld(charId) {
 }
 
 // WebSocket Event Wiring
-ws.on("auth:ok", msg => {
+ws.on("auth:ok", async msg => {
   document.querySelector("#supabase-auth-form").hidden = true;
   document.querySelector("#local-auth-form").hidden = true;
   document.querySelector("#char-lobby").hidden = false;
@@ -555,6 +620,7 @@ ws.on("auth:ok", msg => {
   currentCharacters = msg.characters || [];
   setAuthMessage(msg.rathenaConnected ? "เชื่อมต่อ Game Server + rAthena MySQL สำเร็จ" : "เชื่อมต่อ Game Server แล้ว (โหมด Session ชั่วคราว — ยังไม่ได้เชื่อม rAthena MySQL)");
   renderCharacterList();
+  await loadPersistentAssetLibrary();
   updateCharPreview();
 });
 
