@@ -119,52 +119,165 @@ supabase?.auth.onAuthStateChange((_event, session) => {
 });
 const grfInput = document.querySelector("#grf-files");
 const grfResults = document.querySelector("#grf-results");
-grfInput.addEventListener("change", async () => {
-  grfResults.replaceChildren();
-  const files = [...(grfInput.files || [])];
-  if (!files.length) {
-    grfResults.textContent = "ยังไม่ได้เลือกไฟล์";
-    return;
+const selectedGrfFiles = new Map();
+
+function decodeGrfName(bytes) {
+  try { return new TextDecoder("euc-kr").decode(bytes); }
+  catch { return new TextDecoder().decode(bytes); }
+}
+
+async function readGrf300Table(file) {
+  if (!("DecompressionStream" in window)) {
+    throw new Error("เบราว์เซอร์นี้ไม่มี DecompressionStream กรุณาใช้ Chrome รุ่นใหม่");
   }
-  for (const file of files) {
-    const row = document.createElement("article");
-    row.className = "grf-result";
-    const name = document.createElement("strong");
-    name.textContent = file.name;
-    const detail = document.createElement("small");
-    detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · กำลังตรวจสอบ...`;
-    row.append(name, detail);
-    grfResults.append(row);
+  const headerBuffer = await file.slice(0, 46).arrayBuffer();
+  const header = new DataView(headerBuffer);
+  const tableOffset = header.getBigUint64(30, true);
+  const fileCount = header.getUint32(38, true);
+  const tableStartBig = tableOffset + 46n;
+  if (tableStartBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("ตำแหน่ง File Table เกินขอบเขตที่เบราว์เซอร์อ่านได้");
+  const tableStart = Number(tableStartBig);
+  if (tableStart < 46 || tableStart + 12 > file.size) throw new Error("ตำแหน่ง File Table อยู่นอกไฟล์");
+  if (fileCount === 0 || fileCount > 2000000) throw new Error(`จำนวนรายการใน Header ผิดปกติ: ${fileCount.toLocaleString()}`);
+
+  // GRF 0x300 stores a 4-byte prefix, then zlib table sizes and payload.
+  const tableHeaderBuffer = await file.slice(tableStart, tableStart + 12).arrayBuffer();
+  const tableHeader = new DataView(tableHeaderBuffer);
+  const prefix = tableHeader.getUint32(0, true);
+  const compressedSize = tableHeader.getUint32(4, true);
+  const decompressedSize = tableHeader.getUint32(8, true);
+  if (prefix !== 0) throw new Error(`ค่า prefix ของ File Table ไม่ถูกต้อง: ${prefix}`);
+  if (!compressedSize || compressedSize > 256 * 1024 * 1024) throw new Error("ขนาดข้อมูลบีบอัดของ File Table ผิดปกติ");
+  if (!decompressedSize || decompressedSize > 512 * 1024 * 1024) throw new Error("ขนาด File Table หลังคลายบีบอัดเกินขีดจำกัดความปลอดภัย");
+  if (tableStart + 12 + compressedSize > file.size) throw new Error("ข้อมูล File Table ถูกตัดหรืออยู่นอกไฟล์");
+
+  const compressed = await file.slice(tableStart + 12, tableStart + 12 + compressedSize).arrayBuffer();
+  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const tableBuffer = await new Response(stream).arrayBuffer();
+  if (tableBuffer.byteLength !== decompressedSize) {
+    throw new Error(`ขนาดหลังคลายบีบอัดไม่ตรงกัน: คาด ${decompressedSize.toLocaleString()} ได้ ${tableBuffer.byteLength.toLocaleString()} ไบต์`);
+  }
+
+  const bytes = new Uint8Array(tableBuffer);
+  const view = new DataView(tableBuffer);
+  const entries = [];
+  let pos = 0;
+  for (let index = 0; index < fileCount; index++) {
+    const nameStart = pos;
+    while (pos < bytes.length && bytes[pos] !== 0) pos++;
+    if (pos >= bytes.length) throw new Error(`File Table จบก่อนครบรายการที่ ${index + 1}`);
+    const name = decodeGrfName(bytes.subarray(nameStart, pos));
+    pos++;
+    if (pos + 21 > bytes.length) throw new Error(`ข้อมูล Entry ที่ ${index + 1} ไม่ครบ 21 ไบต์`);
+    const packedSize = view.getUint32(pos, true);
+    const alignedSize = view.getUint32(pos + 4, true);
+    const realSize = view.getUint32(pos + 8, true);
+    const flags = bytes[pos + 12];
+    const dataOffset = view.getBigUint64(pos + 13, true);
+    entries.push({ name, packedSize, alignedSize, realSize, flags, dataOffset });
+    pos += 21;
+  }
+  return { entries, fileCount, compressedSize, decompressedSize, tableStart };
+}
+
+function renderGrfEntries(container, entries, query = "") {
+  const normalized = query.trim().toLowerCase();
+  const matches = normalized ? entries.filter(entry => entry.name.toLowerCase().includes(normalized)) : entries;
+  const visible = matches.slice(0, 100);
+  container.replaceChildren();
+  const summary = document.createElement("small");
+  summary.textContent = `พบ ${matches.length.toLocaleString()} รายการ${matches.length > 100 ? " · แสดง 100 รายการแรก" : ""}`;
+  container.append(summary);
+  for (const entry of visible) {
+    const item = document.createElement("div");
+    item.className = "grf-entry";
+    const path = document.createElement("span");
+    path.textContent = entry.name;
+    const meta = document.createElement("small");
+    meta.textContent = `${entry.realSize.toLocaleString()} bytes · flag 0x${entry.flags.toString(16).padStart(2, "0")}`;
+    item.append(path, meta);
+    container.append(item);
+  }
+}
+
+function addGrfTableButton(row, file) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "grf-read-button";
+  button.textContent = "อ่านรายการไฟล์ภายใน GRF";
+  const output = document.createElement("div");
+  output.className = "grf-table-output";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = "กำลังอ่าน File Table...";
+    output.textContent = "อ่านเฉพาะตารางรายการ ไม่โหลดไฟล์ GRF ทั้งก้อน";
+    try {
+      const result = await readGrf300Table(file);
+      const summary = document.createElement("p");
+      summary.textContent = `อ่านตารางสำเร็จ · ${result.entries.length.toLocaleString()} รายการ · ตารางบีบอัด ${(result.compressedSize / 1024).toFixed(1)} KB`;
+      const search = document.createElement("input");
+      search.type = "search";
+      search.placeholder = "ค้นหา sprite / monster / item / map หรือชื่อไฟล์...";
+      search.className = "grf-search";
+      const list = document.createElement("div");
+      list.className = "grf-entry-list";
+      search.addEventListener("input", () => renderGrfEntries(list, result.entries, search.value));
+      output.replaceChildren(summary, search, list);
+      renderGrfEntries(list, result.entries);
+      button.textContent = "อ่าน File Table สำเร็จ";
+      row.dataset.state = "ok";
+    } catch (error) {
+      output.textContent = `อ่าน File Table ไม่สำเร็จ: ${error.message}`;
+      button.textContent = "ลองอ่าน File Table อีกครั้ง";
+      button.disabled = false;
+      row.dataset.state = "error";
+    }
+  });
+  row.append(button, output);
+}
+
+function inspectGrfFile(file) {
+  const row = document.createElement("article");
+  row.className = "grf-result";
+  const name = document.createElement("strong");
+  name.textContent = file.name;
+  const detail = document.createElement("small");
+  detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · กำลังตรวจสอบ...`;
+  row.append(name, detail);
+  grfResults.append(row);
+  (async () => {
     try {
       if (file.size < 46) throw new Error("ไฟล์เล็กเกินไป ไม่ใช่ GRF header ที่สมบูรณ์");
       const header = await file.slice(0, 46).arrayBuffer();
       const bytes = new Uint8Array(header);
-      const signatureBytes = bytes.slice(0, 15);
-      const signature = Array.from(signatureBytes, byte => String.fromCharCode(byte)).join("");
+      const signature = Array.from(bytes.slice(0, 15), byte => String.fromCharCode(byte)).join("");
       const eventSignature = Array.from(bytes.slice(0, 13), byte => String.fromCharCode(byte)).join("");
-      const hexPreview = Array.from(bytes.slice(0, 46), byte => byte.toString(16).padStart(2, "0")).join(" ");
+      const hexPreview = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join(" ");
       const view = new DataView(header);
       const version = view.getUint32(42, true);
       const versionLabel = "0x" + version.toString(16).padStart(3, "0");
-
-      // Newer official Ragnarok clients use the GRF 0x300 "Event Horizon"
-      // header and a 64-bit file-table offset instead of the classic 32-bit offset.
       if (eventSignature === "Event Horizon" && version === 0x300) {
         const tableOffset = view.getBigUint64(30, true);
-        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF 0x300 Event Horizon · table offset ${tableOffset.toString()} · ตรวจพบ header แล้ว (ยังไม่ได้อ่านตาราง/แตกไฟล์)`;
+        const tableStart = tableOffset + 46n;
+        const fileCount = view.getUint32(38, true);
+        if (tableStart >= BigInt(file.size) || fileCount === 0 || fileCount > 2000000) {
+          throw new Error("ค่า File Table offset หรือจำนวนรายการใน Header ไม่สมเหตุสมผล");
+        }
+        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF 0x300 Event Horizon · ${fileCount.toLocaleString()} รายการตาม Header · table offset ${tableOffset.toString()} · Header ผ่าน`;
         row.dataset.state = "ok";
+        addGrfTableButton(row, file);
       } else if (signature === "Master of Magic") {
         const tableOffset = view.getUint32(30, true);
         const seed = view.getUint32(34, true);
         const scrambledCount = view.getUint32(38, true);
         const count = scrambledCount - seed - 7;
         if (![0x101, 0x102, 0x103, 0x200].includes(version)) {
-          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · พบ Master of Magic แต่เวอร์ชัน ${versionLabel} ยังไม่รองรับ`;
+          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · พบ Master of Magic แต่เวอร์ชัน ${versionLabel} ยังไม่รองรับการอ่านตาราง`;
           row.dataset.state = "warning";
         } else if (tableOffset + 46 >= file.size || count < 0) {
-          throw new Error("ค่า offset หรือจำนวนไฟล์ใน header ไม่สมเหตุสมผล");
+          throw new Error("ค่า offset หรือจำนวนไฟล์ใน Header ไม่สมเหตุสมผล");
         } else {
-          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ประมาณ ${count.toLocaleString()} รายการ · header ผ่าน`;
+          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ประมาณ ${count.toLocaleString()} รายการ · Header ผ่าน`;
           row.dataset.state = "ok";
         }
       } else {
@@ -174,6 +287,19 @@ grfInput.addEventListener("change", async () => {
       detail.textContent = error.message;
       row.dataset.state = "error";
     }
+  })();
+}
+
+grfInput.addEventListener("change", () => {
+  const files = [...(grfInput.files || [])];
+  for (const file of files) {
+    const key = `${file.name}:${file.size}:${file.lastModified}`;
+    if (!selectedGrfFiles.has(key)) {
+      selectedGrfFiles.set(key, file);
+      inspectGrfFile(file);
+    }
   }
+  grfInput.value = "";
+  if (!selectedGrfFiles.size) grfResults.textContent = "ยังไม่ได้เลือกไฟล์";
 });
 refresh();
