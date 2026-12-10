@@ -599,7 +599,7 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
             combinedHost.append(line);
           }
         }
-        combined.append(combinedHost); combined.textContent = "จับคู่ชุดแผนที่แล้ว";
+        combined.textContent = "จับคู่ชุดแผนที่แล้ว"; combined.append(combinedHost);
       } catch (error) {
         combined.textContent = "จับคู่ไม่สำเร็จ"; combined.title = error.message;
         const failure = document.createElement("small"); failure.textContent = error.message; combinedHost.replaceChildren(failure); combined.append(combinedHost);
