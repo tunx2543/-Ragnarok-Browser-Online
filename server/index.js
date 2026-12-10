@@ -151,14 +151,7 @@ async function api(req, res, url) {
     if (url.pathname === "/api/announcements" && req.method === "POST") {
       try {
         const gmEmails = (process.env.GM_EMAILS || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-        let isGm = Boolean(auth.user.email && gmEmails.includes(auth.user.email.toLowerCase()));
-        if (!isGm) {
-          const prof = await getProfile(auth.user.id).catch(() => null);
-          if (prof?.rathena_account_id) {
-            const ra = await findRathenaAccount(prof.rathena_account_id).catch(() => null);
-            if (ra && Number(ra.group_id) >= 99) isGm = true;
-          }
-        }
+        const isGm = Boolean(auth.user.email && gmEmails.includes(auth.user.email.toLowerCase()));
         if (!isGm) return json(res, 403, { error: "ต้องมีสิทธิ์ GM เพื่อเผยแพร่ประกาศ" });
         const input = await readBody(req);
         const title = String(input.title || "").trim().slice(0, 120);
