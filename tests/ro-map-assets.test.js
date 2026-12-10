@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeGat, decodeGnd, decodeRsw } from "../client/src/ro-map-assets.js";
+import { decodeGat, decodeGnd, decodeRsw, decodeTga } from "../client/src/ro-map-assets.js";
 
 const putText = (bytes, offset, value, length) => {
   for (let i = 0; i < Math.min(value.length, length); i++) bytes[offset + i] = value.charCodeAt(i);
@@ -58,7 +58,7 @@ test("GND 1.7 reads a ground cube and surface texture reference", () => {
   const map = decodeGnd(makeGnd17());
   assert.equal(map.cubeCount, 1);
   assert.equal(map.validTop, 1);
-  assert.equal(map.surfaceTextureIds[0], 0);
+  assert.equal(map.surfaceTextureIds[0], 0);\n  assert.deepEqual(Array.from(map.surfaceUvs), [0,1,0,1,0,0,1,1]);\n  assert.deepEqual(Array.from(map.cubeHeights), [1,2,3,4]);\n  assert.equal(map.northSurfaceIds[0], -1);\n  assert.equal(map.surfaceVertexColors[0], 255);
 });
 
 test("RSW 2.1 reads an animated model name and world position", () => {
@@ -72,4 +72,24 @@ test("map parsers reject unrelated or truncated data", () => {
   assert.throws(() => decodeGat(new Uint8Array(16)), /GAT header/);
   assert.throws(() => decodeGnd(new Uint8Array(24)), /GND header/);
   assert.throws(() => decodeRsw(new Uint8Array(8)), /RSW header/);
+});
+
+test("TGA 24-bit true-color decoder converts BGR pixels to RGBA", () => {
+  const bytes = new Uint8Array(18 + 6);
+  bytes[2] = 2; // uncompressed true-color
+  bytes[12] = 2; bytes[14] = 1; bytes[16] = 24;
+  bytes.set([0,0,255, 0,255,0], 18); // red, green in BGR byte order
+  const image = decodeTga(bytes);
+  assert.equal(image.width, 2);
+  assert.equal(image.height, 1);
+  assert.deepEqual(Array.from(image.data), [255,0,0,255, 0,255,0,255]);
+});
+
+test("TGA RLE decoder respects top-origin image rows", () => {
+  const bytes = new Uint8Array(18 + 5);
+  bytes[2] = 10; // RLE true-color
+  bytes[12] = 1; bytes[14] = 1; bytes[16] = 24; bytes[17] = 0x20;
+  bytes.set([0x80, 0, 0, 255], 18); // one red RLE pixel
+  const image = decodeTga(bytes);
+  assert.deepEqual(Array.from(image.data), [255,0,0,255]);
 });
