@@ -18,3 +18,9 @@
 .grf-download{align-self:flex-start}
 .grf-download:disabled{opacity:.4;cursor:not-allowed}
 .grf-entry{min-width:0}
+
+.grf-spr-preview{display:grid;gap:8px;margin-top:8px;padding:8px;border:1px solid #ffffff18;border-radius:6px;background:#0b1019;min-width:0}
+.grf-spr-preview canvas{display:block;max-width:100%;height:auto;image-rendering:pixelated}
+.grf-spr-preview select{max-width:100%;padding:7px 9px;border:1px solid #88734f;border-radius:5px;background:#202a39;color:#f1e5ca;font-size:12px}
+.grf-spr-preview small{color:#aeb8c8;font-size:11px}
+.grf-quick-filters{align-items:center}
