@@ -248,10 +248,19 @@ function crc32(bytes) {
   for (const byte of bytes) { crc ^= byte; for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1)); }
   return (crc ^ 0xffffffff) >>> 0;
 }
+function safeArchivePath(path) {
+  const parts = String(path).replace(/\\\\/g, "/").split("/")
+    .filter(part => part && part !== "." && part !== ".." && !/^[a-zA-Z]:$/.test(part));
+  return parts.join("/") || "grf-entry.bin";
+}
 function makeStoredZip(files) {
   const encoder = new TextEncoder(); const localParts = []; const centralParts = []; let offset = 0;
+  const usedNames = new Map();
   for (const file of files) {
-    const name = encoder.encode(file.name.split("\\").join("/")); const data = new Uint8Array(file.data); const crc = crc32(data);
+    let safeName = safeArchivePath(file.name);
+    const count = usedNames.get(safeName) || 0; usedNames.set(safeName, count + 1);
+    if (count) { const dot = safeName.lastIndexOf("."); safeName = dot > safeName.lastIndexOf("/") ? safeName.slice(0, dot) + "_" + (count + 1) + safeName.slice(dot) : safeName + "_" + (count + 1); }
+    const name = encoder.encode(safeName); const data = new Uint8Array(file.data); const crc = crc32(data);
     const local = new Uint8Array(30 + name.length); const lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 0, true);
     lv.setUint32(14, crc, true); lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true); lv.setUint16(26, name.length, true); local.set(name, 30);
@@ -279,12 +288,13 @@ function renderGrfEntries(container, entries, file, query = "") {
     const eligible = matches.filter(entry => (entry.flags & 0x01) && !(entry.flags & 0x06));
     if (!eligible.length) { batch.textContent = "ไม่มีไฟล์ที่รองรับในผลค้นหา"; return; }
     if (eligible.length > 300) { batch.textContent = "จำกัด 300 ไฟล์ต่อ ZIP · เพิ่มคำค้นให้แคบลง"; return; }
-    batch.disabled = true; const extracted = []; let total = 0;
+    const estimatedBytes = eligible.reduce((sum, entry) => sum + entry.realSize, 0);
+    if (estimatedBytes > 150 * 1024 * 1024) { batch.textContent = "ขนาดรวมเกิน 150 MB · เพิ่มคำค้นให้แคบลง"; return; }
+    batch.disabled = true; const extracted = [];
     try {
       for (let i = 0; i < eligible.length; i++) {
         batch.textContent = "กำลังดึง " + (i + 1) + "/" + eligible.length + "...";
-        const data = await extractGrfEntry(file, eligible[i]); total += data.byteLength;
-        if (total > 150 * 1024 * 1024) throw new Error("ชุดไฟล์เกิน 150 MB กรุณาค้นหาให้แคบลง");
+        const data = await extractGrfEntry(file, eligible[i]);
         extracted.push({ name: eligible[i].name, data });
       }
       const base = file.name.toLowerCase().endsWith(".grf") ? file.name.slice(0, -4) : "ragnarok";
