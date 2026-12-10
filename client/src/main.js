@@ -1,6 +1,6 @@
 import "./style.css";
 import { supabase, supabaseReady } from "./supabase.js";
-import { decodeGat, decodeGnd, decodeRsw, renderGatPreview } from "./ro-map-assets.js";
+import { decodeGat, decodeGnd, decodeRsw, renderGatPreview, renderGndPreview } from "./ro-map-assets.js";
 
 const app = document.querySelector("#app");
 app.innerHTML = `
@@ -500,12 +500,12 @@ function makeStoredZip(files) {
   return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
 }
 function downloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
-function addMapAssetPreview(item, entry, file, meta) {
+function addMapAssetPreview(item, entry, file, meta, entries) {
   const ext = entry.name.split(".").pop().toLowerCase();
   if (!["gat", "gnd", "rsw"].includes(ext)) return;
   const button = document.createElement("button");
   button.type = "button"; button.className = "grf-download";
-  button.textContent = ext === "gat" ? "ดูแผนที่เดินได้ GAT" : ext === "gnd" ? "ตรวจข้อมูลพื้นดิน GND" : "ตรวจข้อมูลฉาก RSW";
+  button.textContent = ext === "gat" ? "ดูแผนที่เดินได้ GAT" : ext === "gnd" ? "ดูโครงสร้างพื้นดิน GND" : "ตรวจวัตถุฉาก RSW";
   button.disabled = !(entry.flags & 0x01) || Boolean(entry.flags & 0x06);
   button.title = button.disabled ? "ไฟล์นี้เป็น directory หรือถูกเข้ารหัสใน GRF" : "อ่านไฟล์จาก GRF ในเครื่องโดยไม่อัปโหลด";
   const host = document.createElement("div"); host.className = "grf-map-preview";
@@ -520,25 +520,30 @@ function addMapAssetPreview(item, entry, file, meta) {
         host.prepend(stats);
         const legend = document.createElement("small"); legend.textContent = "สีเขียว = เดินได้ · แดง = สิ่งกีดขวาง · เหลือง = หน้าผา · น้ำเงิน = น้ำ · เทา = ประเภทอื่น"; host.append(legend);
       } else if (ext === "gnd") {
-        const map = decodeGnd(raw);
-        host.replaceChildren();
+        const map = decodeGnd(raw); renderGndPreview(host, map);
         const stats = document.createElement("p");
-        stats.textContent = `GND ${map.version} · ${map.width} × ${map.height} ground cubes · textures ${map.textureCount} · lightmap slices ${map.lightmapCount} · surfaces ${map.surfaceCount} · scale ${map.scale} · height ${map.minHeight.toFixed(2)} ถึง ${map.maxHeight.toFixed(2)}`;
+        stats.textContent = `GND ${map.version} · ${map.width} × ${map.height} ground cubes · textures ${map.textureCount} · lightmaps ${map.lightmapCount} · surfaces ${map.surfaceCount} · valid top faces ${map.validTop.toLocaleString()}`;
         const list = document.createElement("small"); list.textContent = "Texture paths: " + (map.textures.slice(0, 12).join(" · ") || "ไม่มี") + (map.textures.length > 12 ? " · ..." : "");
-        const note = document.createElement("small"); note.textContent = "อ่านโครงสร้าง geometry และ texture references แล้ว · ยังไม่เรนเดอร์พื้นผิวจริงจนกว่าจะเชื่อม TGA/BMP textures และ lightmaps";
-        host.append(stats, list, note);
+        const note = document.createElement("small"); note.textContent = "ภาพนี้แสดงตำแหน่ง surface/texture index ยังไม่ใช่ภาพพื้นผิวจริงจาก TGA/BMP และ lightmap";
+        host.prepend(stats); host.append(list, note);
       } else {
         const map = decodeRsw(raw);
         host.replaceChildren();
         const stats = document.createElement("p");
-        stats.textContent = `RSW ${map.version} · ${map.byteLength.toLocaleString()} bytes · scene objects ${map.sceneObjectCount ?? "ยังไม่รองรับในรุ่นนี้"}`;
+        stats.textContent = `RSW ${map.version} · models ${map.objectCounts.model || 0} · lights ${map.objectCounts.light || 0} · audio ${map.objectCounts.audio || 0} · effects ${map.objectCounts.effect || 0}`;
         host.append(stats);
-        if (map.water) {
-          const water = document.createElement("small"); water.textContent = `Water level ${map.water.level.toFixed(2)} · type ${map.water.type} · wave ${map.water.waveHeight.toFixed(2)} · light direction ${map.light.longitude}/${map.light.latitude}`;
-          host.append(water);
+        const light = document.createElement("small");
+        light.textContent = `Global light ${map.light.longitude}/${map.light.latitude} · diffuse ${map.light.diffuse.map(v => v.toFixed(2)).join(", ")} · ambient ${map.light.ambient.map(v => v.toFixed(2)).join(", ")} · shadow alpha ${map.light.shadowAlpha.toFixed(2)}`;
+        host.append(light);
+        for (const object of map.objects.slice(0, 40)) {
+          const line = document.createElement("small");
+          const position = object.position.map(v => v.toFixed(1)).join(", ");
+          line.textContent = object.kind === "model"
+            ? `3D model · ${object.model || object.name || "(unnamed)"} · ${position} · scale ${object.scale.map(v => v.toFixed(2)).join("/")}`
+            : `${object.kind} · ${object.name || "(unnamed)"} · ${position}`;
+          host.append(line);
         }
-        const note = document.createElement("small"); note.textContent = "อ่าน header และจำนวนวัตถุฉากแล้ว · การถอดตำแหน่ง RSM objects และ effects จะทำในขั้นต่อไป";
-        host.append(note);
+        if (map.objects.length > 40) { const more = document.createElement("small"); more.textContent = `แสดง 40 จาก ${map.objects.length} วัตถุ`; host.append(more); }
       }
       button.textContent = "อ่าน " + ext.toUpperCase() + " แล้ว";
     } catch (error) {
@@ -547,6 +552,61 @@ function addMapAssetPreview(item, entry, file, meta) {
     } finally { button.disabled = false; }
   });
   item.append(button, host);
+
+  // One combined map action is attached to the GAT entry to avoid duplicate controls.
+  if (ext === "gat") {
+    const base = entry.name.replace(/\.gat$/i, "").toLowerCase();
+    const siblings = Object.fromEntries(["gnd", "rsw"].map(suffix => [suffix, entries.find(candidate => candidate.name.replace(/\.(gat|gnd|rsw)$/i, "").toLowerCase() === base && candidate.name.toLowerCase().endsWith("." + suffix))]));
+    const combined = document.createElement("button"); combined.type = "button"; combined.className = "grf-download";
+    combined.textContent = "เปิดชุดแผนที่ GAT + GND + RSW";
+    const combinedHost = document.createElement("div"); combinedHost.className = "grf-map-preview";
+    combined.addEventListener("click", async () => {
+      combined.disabled = true; combined.textContent = "กำลังจับคู่ไฟล์แผนที่...";
+      try {
+        const selected = [entry, siblings.gnd, siblings.rsw].filter(Boolean);
+        const decoded = {};
+        for (const candidate of selected) {
+          if (!(candidate.flags & 0x01) || (candidate.flags & 0x06)) throw new Error(candidate.name + " เป็นไฟล์เข้ารหัสหรือไม่ใช่ไฟล์ข้อมูล");
+        }
+        const rawFiles = await Promise.all(selected.map(candidate => extractGrfEntry(file, candidate)));
+        selected.forEach((candidate, index) => { decoded[candidate.name.split(".").pop().toLowerCase()] = rawFiles[index]; });
+        const gat = decodeGat(decoded.gat);
+        const header = document.createElement("p");
+        header.textContent = `ชุดแผนที่ ${base} · GAT ${gat.width}×${gat.height} tiles` + (decoded.gnd ? " · GND พบแล้ว" : " · ไม่พบ GND") + (decoded.rsw ? " · RSW พบแล้ว" : " · ไม่พบ RSW");
+        combinedHost.replaceChildren(header);
+        const gatHost = document.createElement("div"); gatHost.className = "grf-map-layer";
+        renderGatPreview(gatHost, gat);
+        const gatInfo = document.createElement("small"); gatInfo.textContent = "GAT collision / walkability layer"; gatHost.append(gatInfo); combinedHost.append(gatHost);
+        if (decoded.gnd) {
+          const gnd = decodeGnd(decoded.gnd);
+          const gndHost = document.createElement("div"); gndHost.className = "grf-map-layer";
+          renderGndPreview(gndHost, gnd);
+          const ratio = document.createElement("small");
+          ratio.textContent = `GND ${gnd.width}×${gnd.height} cubes · GAT/GND ratio ${(gat.width / gnd.width).toFixed(2)} : ${(gat.height / gnd.height).toFixed(2)} · ${gnd.textures.length} texture paths`;
+          gndHost.append(ratio); combinedHost.append(gndHost);
+          if (gat.width !== gnd.width * 2 || gat.height !== gnd.height * 2) {
+            const mismatch = document.createElement("small"); mismatch.textContent = "คำเตือน: สัดส่วน GAT/GND ไม่ใช่ 2:1 ตามโครงสร้างแผนที่ทั่วไป"; combinedHost.append(mismatch);
+          }
+        }
+        if (decoded.rsw) {
+          const rsw = decodeRsw(decoded.rsw);
+          const scene = document.createElement("p");
+          scene.textContent = `RSW scene · ${rsw.objectCounts.model || 0} models · ${rsw.objectCounts.light || 0} lights · ${rsw.objectCounts.audio || 0} audio · ${rsw.objectCounts.effect || 0} effects`;
+          combinedHost.append(scene);
+          for (const object of rsw.objects.filter(value => value.kind === "model").slice(0, 20)) {
+            const line = document.createElement("small");
+            line.textContent = `${object.model || object.name} @ ${object.position.map(v => v.toFixed(1)).join(", ")}`;
+            combinedHost.append(line);
+          }
+        }
+        combined.append(combinedHost); combined.textContent = "จับคู่ชุดแผนที่แล้ว";
+      } catch (error) {
+        combined.textContent = "จับคู่ไม่สำเร็จ"; combined.title = error.message;
+        const failure = document.createElement("small"); failure.textContent = error.message; combinedHost.replaceChildren(failure); combined.append(combinedHost);
+      } finally { combined.disabled = false; }
+    });
+    item.append(combined);
+  }
 }
 
 function renderGrfEntries(container, entries, file, query = "") {
@@ -646,7 +706,7 @@ function renderGrfEntries(container, entries, file, query = "") {
       });
       item.append(preview, previewHost);
     }
-    addMapAssetPreview(item, entry, file, meta);
+    addMapAssetPreview(item, entry, file, meta, entries);
     container.append(item);
   }
 }
