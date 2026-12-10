@@ -1,5 +1,6 @@
 import "./style.css";
 import { supabase, supabaseReady } from "./supabase.js";
+import { decodeGat, decodeGnd, decodeRsw, renderGatPreview } from "./ro-map-assets.js";
 
 const app = document.querySelector("#app");
 app.innerHTML = `
@@ -499,6 +500,55 @@ function makeStoredZip(files) {
   return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
 }
 function downloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+function addMapAssetPreview(item, entry, file, meta) {
+  const ext = entry.name.split(".").pop().toLowerCase();
+  if (!["gat", "gnd", "rsw"].includes(ext)) return;
+  const button = document.createElement("button");
+  button.type = "button"; button.className = "grf-download";
+  button.textContent = ext === "gat" ? "ดูแผนที่เดินได้ GAT" : ext === "gnd" ? "ตรวจข้อมูลพื้นดิน GND" : "ตรวจข้อมูลฉาก RSW";
+  button.disabled = !(entry.flags & 0x01) || Boolean(entry.flags & 0x06);
+  button.title = button.disabled ? "ไฟล์นี้เป็น directory หรือถูกเข้ารหัสใน GRF" : "อ่านไฟล์จาก GRF ในเครื่องโดยไม่อัปโหลด";
+  const host = document.createElement("div"); host.className = "grf-map-preview";
+  button.addEventListener("click", async () => {
+    button.disabled = true; button.textContent = "กำลังอ่าน " + ext.toUpperCase() + "...";
+    try {
+      const raw = await extractGrfEntry(file, entry);
+      if (ext === "gat") {
+        const map = decodeGat(raw); renderGatPreview(host, map);
+        const stats = document.createElement("p");
+        stats.textContent = `GAT ${map.version} · ${map.width} × ${map.height} tiles · เดินได้ ${map.counts.walkable.toLocaleString()} · ตัน ${map.counts.blocked.toLocaleString()} · หน้าผา ${map.counts.cliff.toLocaleString()} · น้ำ ${map.counts.water.toLocaleString()} · ความสูง ${map.minHeight.toFixed(2)} ถึง ${map.maxHeight.toFixed(2)}`;
+        host.prepend(stats);
+        const legend = document.createElement("small"); legend.textContent = "สีเขียว = เดินได้ · แดง = สิ่งกีดขวาง · เหลือง = หน้าผา · น้ำเงิน = น้ำ · เทา = ประเภทอื่น"; host.append(legend);
+      } else if (ext === "gnd") {
+        const map = decodeGnd(raw);
+        host.replaceChildren();
+        const stats = document.createElement("p");
+        stats.textContent = `GND ${map.version} · ${map.width} × ${map.height} ground cubes · textures ${map.textureCount} · lightmap slices ${map.lightmapCount} · surfaces ${map.surfaceCount} · scale ${map.scale} · height ${map.minHeight.toFixed(2)} ถึง ${map.maxHeight.toFixed(2)}`;
+        const list = document.createElement("small"); list.textContent = "Texture paths: " + (map.textures.slice(0, 12).join(" · ") || "ไม่มี") + (map.textures.length > 12 ? " · ..." : "");
+        const note = document.createElement("small"); note.textContent = "อ่านโครงสร้าง geometry และ texture references แล้ว · ยังไม่เรนเดอร์พื้นผิวจริงจนกว่าจะเชื่อม TGA/BMP textures และ lightmaps";
+        host.append(stats, list, note);
+      } else {
+        const map = decodeRsw(raw);
+        host.replaceChildren();
+        const stats = document.createElement("p");
+        stats.textContent = `RSW ${map.version} · ${map.byteLength.toLocaleString()} bytes · scene objects ${map.sceneObjectCount ?? "ยังไม่รองรับในรุ่นนี้"}`;
+        host.append(stats);
+        if (map.water) {
+          const water = document.createElement("small"); water.textContent = `Water level ${map.water.level.toFixed(2)} · type ${map.water.type} · wave ${map.water.waveHeight.toFixed(2)} · light direction ${map.light.longitude}/${map.light.latitude}`;
+          host.append(water);
+        }
+        const note = document.createElement("small"); note.textContent = "อ่าน header และจำนวนวัตถุฉากแล้ว · การถอดตำแหน่ง RSM objects และ effects จะทำในขั้นต่อไป";
+        host.append(note);
+      }
+      button.textContent = "อ่าน " + ext.toUpperCase() + " แล้ว";
+    } catch (error) {
+      button.textContent = "อ่าน " + ext.toUpperCase() + " ไม่สำเร็จ";
+      button.title = error.message; meta.textContent += " · " + error.message;
+    } finally { button.disabled = false; }
+  });
+  item.append(button, host);
+}
+
 function renderGrfEntries(container, entries, file, query = "") {
   const normalized = query.trim().toLowerCase();
   const matches = normalized ? entries.filter(entry => entry.name.toLowerCase().includes(normalized)) : entries;
@@ -596,6 +646,7 @@ function renderGrfEntries(container, entries, file, query = "") {
       });
       item.append(preview, previewHost);
     }
+    addMapAssetPreview(item, entry, file, meta);
     container.append(item);
   }
 }
