@@ -17,6 +17,7 @@ Browser-first classic Ragnarok Online project targeting **Pre-Renewal**. The rep
 The browser asset explorer reads the selected GRF files locally; the archive is not uploaded. Select data.grf and official_data.grf together in the file picker.
 
 - GRF file table readers: Event Horizon 0x300 and classic 0x200.
+- RSM/RSM2 model parser: reads classic RSM 1.4–1.9 and RSM2 2.2–2.3 headers, node hierarchy, mesh vertices, UVs, faces, texture references, and supported keyframe records. The explorer can show a diagnostic wireframe of original mesh geometry and link RSW model placements to matching GRF model files. This is not yet the final textured 3D renderer: hierarchical transforms, lighting/materials, texture sampling, and animation playback still need implementation and verification against the user's actual GRF files.
 - IndexedDB local cache stores GRF file indexes and extracted individual assets (up to 16 MB per asset); cache keys include archive name, size, last-modified timestamp, and header bytes. Large indexes above 500,000 entries are not persisted to avoid excessive mobile storage use.
 - The browser requests persistent storage where supported and displays estimated browser quota/usage. Browser storage may still be cleared by the user or the operating system; the original GRF must be selected again in a later session.
 - SPR previews: indexed/RLE and RGBA sprite data; ACT previews pair an ACT file with a same-path SPR.
