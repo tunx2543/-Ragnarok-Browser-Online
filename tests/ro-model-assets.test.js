@@ -11,6 +11,7 @@ function makeRsm22() {
   const str=s=>{const b=new TextEncoder().encode(s);u32(b.length);parts.push(...b);};
   for(const c of "GRSM")u8(c.charCodeAt(0));
   u8(2);u8(2);u32(0);u32(2);u8(255);f32(30);
+  u32(0); // model-level texture table (RSM 2.2)
   u32(1);str("root");
   u32(1);str("root");str("");
   u32(0);
