@@ -3,7 +3,46 @@ import { supabase } from "./supabase.js";
 export const RO_ASSET_BUCKET = "ro-assets";
 export const GM_EMAIL = "ffsmilepay53@gmail.com";
 const MAX_OBJECT_BYTES = 50 * 1024 * 1024;
+const TIGRIS_ASSET_PREFIX = "tigris/";
 const MANIFEST_PAGE_SIZE = 1000;
+
+
+async function getApiSession(client = supabase) {
+  if (!client?.auth) throw new Error("Supabase Auth ยังไม่พร้อมใช้งาน");
+  const { data: { session }, error } = await client.auth.getSession();
+  if (error || !session?.access_token) throw new Error("กรุณาเข้าสู่ระบบใหม่ก่อนเชื่อม Tigris");
+  return session;
+}
+async function tigrisFetch(path, options = {}, client = supabase) {
+  const session = await getApiSession(client);
+  const headers = new Headers(options.headers || {});
+  headers.set("Authorization", `Bearer ${session.access_token}`);
+  const response = await fetch(path, { ...options, headers });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(body.error || `Tigris API ตอบกลับ HTTP ${response.status}`);
+  }
+  return response;
+}
+export async function fetchTigrisObjects(prefix = "archives/", client = supabase) {
+  const objects = [];
+  let continuationToken = null;
+  do {
+    const query = new URLSearchParams({ prefix });
+    if (continuationToken) query.set("continuationToken", continuationToken);
+    const response = await tigrisFetch(`/api/storage/objects?${query}`, {}, client);
+    const data = await response.json();
+    objects.push(...(data.objects || []));
+    continuationToken = data.nextToken || null;
+  } while (continuationToken);
+  return objects;
+}
+export async function readTigrisRange(key, start, endExclusive, client = supabase) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(endExclusive) || start < 0 || endExclusive <= start) throw new Error("ตำแหน่งอ่านไฟล์ Tigris ไม่ถูกต้อง");
+  const query = new URLSearchParams({ key, start: String(start), end: String(endExclusive - 1) });
+  const response = await tigrisFetch(`/api/storage/range?${query}`, {}, client);
+  return response.arrayBuffer();
+}
 
 export function safePath(value) {
   const path = String(value || "").replace(/\\/g, "/").replace(/^\/+/, "");
@@ -190,6 +229,12 @@ export async function fetchRoBucketInventory(client = supabase, { maxFolders = 6
         offset += items.length;
       }
     }
+    try {
+      const tigrisObjects = await fetchTigrisObjects("tigris/assets/", client);
+      for (const item of tigrisObjects) objectPaths.add(item.key);
+    } catch {
+      // The legacy Supabase inventory remains available if Tigris is not configured.
+    }
     return { reachable: true, complete, objectPaths, scannedCount: objectPaths.size, error: null };
   } catch (err) {
     return { reachable: false, complete: false, objectPaths, scannedCount: objectPaths.size, error: err?.message || String(err) };
@@ -207,7 +252,7 @@ export async function uploadSingleRoAsset({
 }) {
   const path = safePath(rawPath);
   const normalizedPath = path.toLowerCase();
-  const storagePath = storageKeyForPath(path);
+  const storagePath = TIGRIS_ASSET_PREFIX + storageKeyForPath(path);
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   const size = bytes.byteLength;
   if (size > MAX_OBJECT_BYTES) throw new Error(path + ": ใหญ่เกินขีดจำกัด Storage 50 MB");
@@ -221,14 +266,13 @@ export async function uploadSingleRoAsset({
   const blob = new Blob([bytes], { type: "application/octet-stream" });
   onStage("uploading", path);
   await retryRequest(async () => {
-    const uploadResult = await client.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
-      contentType: "application/octet-stream",
-      upsert: true,
-      cacheControl: "31536000"
-    });
-    if (uploadResult?.error) throw new Error(path + ": อัปโหลด Storage ไม่สำเร็จ: " + uploadResult.error.message);
-    return uploadResult;
-  }, path + " (Storage upload)");
+    const response = await tigrisFetch(`/api/storage/upload?key=${encodeURIComponent(storagePath)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: blob
+    }, client);
+    return response.json();
+  }, path + " (Tigris upload)");
 
   const fileName = path.split("/").pop();
   const ext = fileName.includes(".") ? fileName.split(".").pop().toLowerCase() : "";
@@ -361,6 +405,13 @@ export async function importGrfEntriesToLibrary(refs, vfs, onProgress = () => {}
 
 export async function downloadRoAsset(storagePath, client = supabase) {
   if (!client) throw new Error("ยังไม่ได้ตั้งค่า Supabase");
+  if (String(storagePath).startsWith(TIGRIS_ASSET_PREFIX)) {
+    const metaResponse = await tigrisFetch(`/api/storage/object?key=${encodeURIComponent(storagePath)}`, {}, client);
+    const meta = await metaResponse.json();
+    if (!meta.size) return new ArrayBuffer(0);
+    return readTigrisRange(storagePath, 0, meta.size, client);
+  }
+  // Existing objects in the old Supabase Storage bucket remain readable.
   const { data, error } = await client.storage.from(RO_ASSET_BUCKET).download(storagePath);
   if (error) throw error;
   return data.arrayBuffer();
