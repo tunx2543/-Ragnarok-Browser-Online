@@ -63,34 +63,66 @@ export async function importRoAssetZips(files, onProgress = () => {}) {
   const { data: { user }, error: userError } = await supabase.auth.getUser();
   if (userError || !user) throw new Error("กรุณาเข้าสู่ระบบก่อนนำเข้า Asset");
   if ((user.email || "").toLowerCase() !== GM_EMAIL) throw new Error("สิทธิ์นำเข้าคลังถาวรเปิดให้ GM เท่านั้น");
-  const all = [];
+  if (!files?.length) throw new Error("กรุณาเลือก ZIP อย่างน้อย 1 ไฟล์");
+
+  // Load the manifest once. Existing files with matching sizes are skipped,
+  // so retrying the same ZIPs resumes instead of uploading everything again.
+  const { data: existingRows, error: listError } = await supabase
+    .from("ro_asset_manifest").select("path,size_bytes");
+  if (listError) throw new Error("อ่าน Manifest ไม่สำเร็จ: " + listError.message);
+  const known = new Map((existingRows || []).map(row => [row.path, Number(row.size_bytes)]));
+  let done = 0;
+  let total = 0;
+  let imported = 0;
+  let skipped = 0;
+  let bytes = 0;
+
+  // Process one ZIP at a time to avoid keeping all six extracted batches in RAM.
   for (const file of files) {
     if (!/\.zip$/i.test(file.name)) throw new Error(file.name + ": กรุณาเลือก ZIP เท่านั้น");
-    for (const entry of await unzipEntries(file)) all.push({ ...entry, sourceBatch: file.name });
+    const entries = await unzipEntries(file);
+    total += entries.length;
+    onProgress({ done, total, path: file.name });
+
+    for (const item of entries) {
+      const path = safePath(item.path);
+      const normalizedPath = path.toLowerCase();
+      const storagePath = "assets/" + path;
+      const size = item.data.byteLength;
+      const previousSize = known.get(normalizedPath);
+
+      if (previousSize !== undefined && previousSize === size) {
+        skipped++;
+        done++;
+        onProgress({ done, total, path, skipped });
+        continue;
+      }
+
+      const blob = new Blob([item.data], { type: "application/octet-stream" });
+      const { error: uploadError } = await supabase.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
+        contentType: "application/octet-stream", upsert: true, cacheControl: "31536000"
+      });
+      if (uploadError) throw new Error(path + ": อัปโหลด Storage ไม่สำเร็จ: " + uploadError.message);
+
+      // Persist each successful file immediately. A later failure cannot hide
+      // earlier uploads from the game's VFS manifest.
+      const row = {
+        path: normalizedPath, storage_path: storagePath, file_name: path.split("/").pop(),
+        extension: path.split(".").pop().toLowerCase(), category: categoryFor(path),
+        size_bytes: size, source_batch: file.name, uploaded_by: user.id
+      };
+      const { error: manifestError } = await supabase
+        .from("ro_asset_manifest").upsert([row], { onConflict: "path" });
+      if (manifestError) throw new Error(path + ": อัปโหลดแล้วแต่บันทึก Manifest ไม่สำเร็จ: " + manifestError.message);
+
+      known.set(normalizedPath, size);
+      imported++;
+      bytes += size;
+      done++;
+      onProgress({ done, total, path, imported, skipped });
+    }
   }
-  if (!all.length) throw new Error("ไม่พบไฟล์ภายใน ZIP");
-  const manifest = [];
-  let done = 0;
-  for (const item of all) {
-    const path = safePath(item.path);
-    const storagePath = "assets/" + path;
-    const blob = new Blob([item.data], { type: "application/octet-stream" });
-    const { error } = await supabase.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
-      contentType: "application/octet-stream", upsert: true, cacheControl: "31536000"
-    });
-    if (error) throw new Error(path + ": " + error.message);
-    manifest.push({
-      path: path.toLowerCase(), storage_path: storagePath, file_name: path.split("/").pop(),
-      extension: path.split(".").pop().toLowerCase(), category: categoryFor(path),
-      size_bytes: blob.size, source_batch: item.sourceBatch, uploaded_by: user.id
-    });
-    onProgress({ done: ++done, total: all.length, path });
-  }
-  for (let i = 0; i < manifest.length; i += 100) {
-    const { error } = await supabase.from("ro_asset_manifest").upsert(manifest.slice(i, i + 100), { onConflict: "path" });
-    if (error) throw new Error("บันทึก Manifest ไม่สำเร็จ: " + error.message);
-  }
-  return { count: manifest.length, bytes: manifest.reduce((sum, item) => sum + item.size_bytes, 0) };
+  return { count: imported, skipped, bytes };
 }
 export async function fetchRoAssetManifest() {
   if (!supabase) return [];
