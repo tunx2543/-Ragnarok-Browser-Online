@@ -243,6 +243,29 @@ async function extractGrfEntry(file, entry) {
 function safeDownloadName(path) {
   return path.replace(/\\/g, '/').split('/').pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, '_') || 'grf-entry.bin';
 }
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) { crc ^= byte; for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1)); }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function makeStoredZip(files) {
+  const encoder = new TextEncoder(); const localParts = []; const centralParts = []; let offset = 0;
+  for (const file of files) {
+    const name = encoder.encode(file.name.split("\\").join("/")); const data = new Uint8Array(file.data); const crc = crc32(data);
+    const local = new Uint8Array(30 + name.length); const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 0, true);
+    lv.setUint32(14, crc, true); lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true); lv.setUint16(26, name.length, true); local.set(name, 30);
+    localParts.push(local, data);
+    const central = new Uint8Array(46 + name.length); const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true); cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true); cv.setUint16(28, name.length, true); cv.setUint32(42, offset, true);
+    central.set(name, 46); centralParts.push(central); offset += local.length + data.length;
+  }
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0); const end = new Uint8Array(22); const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true); ev.setUint32(12, centralSize, true); ev.setUint32(16, offset, true);
+  return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
+}
+function downloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
 function renderGrfEntries(container, entries, file, query = "") {
   const normalized = query.trim().toLowerCase();
   const matches = normalized ? entries.filter(entry => entry.name.toLowerCase().includes(normalized)) : entries;
@@ -251,6 +274,33 @@ function renderGrfEntries(container, entries, file, query = "") {
   const summary = document.createElement("small");
   summary.textContent = `พบ ${matches.length.toLocaleString()} รายการ${matches.length > 100 ? " · แสดง 100 รายการแรก" : ""}`;
   container.append(summary);
+  const batch = document.createElement("button"); batch.type = "button"; batch.className = "grf-batch-button"; batch.textContent = "ดาวน์โหลดผลค้นหาทั้งหมดเป็น ZIP"; batch.disabled = matches.length === 0;
+  batch.addEventListener("click", async () => {
+    const eligible = matches.filter(entry => (entry.flags & 0x01) && !(entry.flags & 0x06));
+    if (!eligible.length) { batch.textContent = "ไม่มีไฟล์ที่รองรับในผลค้นหา"; return; }
+    if (eligible.length > 300) { batch.textContent = "จำกัด 300 ไฟล์ต่อ ZIP · เพิ่มคำค้นให้แคบลง"; return; }
+    batch.disabled = true; const extracted = []; let total = 0;
+    try {
+      for (let i = 0; i < eligible.length; i++) {
+        batch.textContent = "กำลังดึง " + (i + 1) + "/" + eligible.length + "...";
+        const data = await extractGrfEntry(file, eligible[i]); total += data.byteLength;
+        if (total > 150 * 1024 * 1024) throw new Error("ชุดไฟล์เกิน 150 MB กรุณาค้นหาให้แคบลง");
+        extracted.push({ name: eligible[i].name, data });
+      }
+      const base = file.name.toLowerCase().endsWith(".grf") ? file.name.slice(0, -4) : "ragnarok";
+      downloadBlob(makeStoredZip(extracted), base + "-assets.zip");
+      batch.textContent = "สร้าง ZIP สำเร็จ " + extracted.length + " ไฟล์";
+    } catch (error) { batch.textContent = "สร้าง ZIP ไม่สำเร็จ: " + error.message; }
+    finally { batch.disabled = false; }
+  });
+  container.append(batch);
+  const categories = document.createElement("div"); categories.className = "grf-quick-filters";
+  for (const pair of [["SPR",".spr"],["ACT",".act"],["Monster","monster"],["Item","item"],["NPC","npc"],["Maps",".gnd"]]) {
+    const chip = document.createElement("button"); chip.type = "button"; chip.textContent = pair[0];
+    chip.addEventListener("click", () => { const input = container.parentElement.querySelector(".grf-search"); if (input) { input.value = pair[1]; input.dispatchEvent(new Event("input")); } });
+    categories.append(chip);
+  }
+  container.append(categories);
   for (const entry of visible) {
     const item = document.createElement("div");
     item.className = "grf-entry";
