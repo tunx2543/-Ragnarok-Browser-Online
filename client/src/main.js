@@ -38,9 +38,9 @@ app.innerHTML = `
         <!-- Step 1: GRF Files & Cache -->
         <article class="card">
           <div class="card-head">
-            <p class="eyebrow">01 · CLIENT ARCHIVES (LOCAL ONLY)</p>
-            <h2>ไฟล์ต้นฉบับ data.grf / official_data.grf</h2>
-            <p class="muted">อ่านเฉพาะส่วนที่ต้องการด้วย File.slice() และจัดเก็บ Index/Asset ใน IndexedDB ของเบราว์เซอร์ ไม่มีการอัปโหลดไฟล์ GRF ขึ้นเซิร์ฟเวอร์</p>
+            <p class="eyebrow">01 · CLIENT ARCHIVES (LOCAL OR TIGRIS)</p>
+            <h2>ไฟล์ต้นฉบับ GRF จากเครื่อง หรือ Tigris Storage</h2>
+            <p class="muted">อ่านไฟล์จากเครื่องด้วย File.slice() หรืออ่าน GRF บน Tigris ด้วย HTTP byte-range โดยไม่โหลดทั้งไฟล์ 4 GB เข้า RAM</p>
           </div>
           <label class="archive-picker" for="grf-files">
             <strong>＋ เลือกไฟล์ GRF จากเครื่อง (.grf / .gpf)</strong>
@@ -53,9 +53,9 @@ app.innerHTML = `
           </div>
           <div id="grf-mount-list" class="grf-results">
             <div class="ro-empty-note">
-              <strong>วิธีใช้งานไฟล์ GRF ต้นฉบับ (ต้องเลือกก่อนกด Start Game):</strong><br />
-              1. กดปุ่มเลือกไฟล์ด้านบน แล้วเลือก <code>data.grf</code> และ/หรือ <code>official_data.grf</code> จากเครื่องของคุณ<br />
-              2. ระบบอ่านไฟล์เฉพาะส่วนที่ใช้งานด้วย <code>File.slice()</code> บนเบราว์เซอร์โดยตรง ไม่มีการอัปโหลดขึ้นเซิร์ฟเวอร์<br />
+              <strong>วิธีใช้ไฟล์ GRF:</strong><br />
+              1. เลือก GRF จากเครื่อง หรืออัปโหลดไฟล์ไปยัง Bucket <code>ro-game-assets</code> ในโฟลเดอร์ <code>archives/</code> (เช่น <code>archives/data.grf</code>)<br />
+              2. หลังเข้าสู่ระบบ เกมจะอ่าน Index และข้อมูลที่ต้องใช้จาก Tigris แบบ Byte Range ไม่ดาวน์โหลด GRF ทั้งไฟล์<br />
               3. รองรับ GRF เวอร์ชัน <code>0x200</code> และ <code>0x300</code> สำหรับแผนที่ (RSW/GND/GAT), โมเดล (RSM) และตัวละคร/มอนสเตอร์ (SPR/ACT)
             </div>
           </div>
@@ -304,7 +304,11 @@ async function loadPersistentAssetLibrary() {
     let archiveStatus = "";
     try {
       const archives = await fetchTigrisObjects("archives/");
-      for (const object of archives.filter(item => /\\.(grf|gpf)$/i.test(item.key))) {
+      const grfObjects = archives.filter(item => /\\.(grf|gpf)$/i.test(item.key)).sort((a, b) => {
+        const priority = key => /official_data\\.grf$/i.test(key) ? 0 : /data\\.grf$/i.test(key) ? 2 : 1;
+        return priority(a.key) - priority(b.key) || a.key.localeCompare(b.key);
+      });
+      for (const object of grfObjects) {
         const mounted = await vfs.mountRemoteGrf(object.key, object.size, info => {
           status.textContent = `กำลังอ่าน ${object.key}: ${info.message || info.stage}`;
         });
