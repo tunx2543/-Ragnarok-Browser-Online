@@ -182,7 +182,8 @@ export class GrfVirtualFileSystem {
 
     const task = (async () => {
       try {
-        if (archive.kind === "remote") return downloadRoAsset(entry.storagePath);\n        const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
+        if (archive.kind === "remote") return downloadRoAsset(entry.storagePath);
+        const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
         if (cached) return cached;
         const data = await extractGrfEntry(archive.file, entry);
         putCachedAsset(archive.key, entry.name, data).catch(() => {});
