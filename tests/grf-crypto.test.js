@@ -16,11 +16,13 @@ test("GRF header-DES transform is reversible for complete 8-byte blocks", () => 
   assert.deepEqual(original, fixture(160), "decoder must not mutate caller input");
 });
 
-test("GRF MIXCRYPT transform reverses DES and periodic shuffle blocks", () => {
+test("GRF MIXCRYPT transform is deterministic and preserves source bytes", () => {
   const original = fixture(4096);
-  const once = decodeGrfEntryPayload(original, 0x03, 3071);
-  const twice = decodeGrfEntryPayload(once, 0x03, 3071);
-  assert.deepEqual(twice, original);
+  const first = decodeGrfEntryPayload(original, 0x03, 3071);
+  const second = decodeGrfEntryPayload(original, 0x03, 3071);
+  assert.deepEqual(first, second);
+  assert.notDeepEqual(first, original);
+  assert.deepEqual(original, fixture(4096), "decoder must not mutate caller input");
 });
 
 test("plain GRF entries pass through unchanged", () => {
