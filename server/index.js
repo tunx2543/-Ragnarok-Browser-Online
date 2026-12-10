@@ -11,7 +11,8 @@ import {
   saveRathenaCharacter
 } from "./rathena-db.js";
 import { GameWorldServer } from "./game-world.js";
-import { handleStorageApi, isTigrisConfigured } from "./storage.js";
+import { getTigrisConfig } from "./tigris-s3.js";
+import { createTigrisRouter } from "./tigris-routes.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -19,6 +20,11 @@ const isProduction = process.env.NODE_ENV === "production";
 const supabaseUrl = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
 const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || "";
 const secretKey = process.env.SUPABASE_SECRET_KEY || "";
+const handleTigrisRoute = createTigrisRouter({
+  authenticateToken,
+  isProduction,
+  supabaseUrl
+});
 
 const json = (res, status, data) => {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -71,6 +77,7 @@ async function readBody(req) {
 async function api(req, res, url) {
   if (url.pathname === "/api/health" && req.method === "GET") {
     const supabaseConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
+    const tigrisCfg = getTigrisConfig();
     return json(res, 200, {
       ok: true,
       service: "ragnarok-browser-online-api",
@@ -78,9 +85,12 @@ async function api(req, res, url) {
       localAuthAllowed: !isProduction && !(supabaseUrl && publishableKey),
       supabaseConfigured,
       rathenaCredentialsPresent: isRathenaConfigured(),
-      tigrisConfigured: isTigrisConfigured()
+      tigrisConfigured: tigrisCfg.configured,
+      tigrisBucket: tigrisCfg.bucket,
+      tigrisEndpoint: tigrisCfg.endpoint
     });
   }
+  if (await handleTigrisRoute(req, res, url)) return;
   if (url.pathname === "/api/announcements" && req.method === "GET") {
     try {
       const rows = await supabase("/rest/v1/ro_announcements?select=id,title,body,published_at&published=eq.true&order=published_at.desc&limit=20", { privileged: true });
@@ -185,7 +195,6 @@ const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; chars
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-    if (url.pathname.startsWith("/api/storage/")) return await handleStorageApi(req, res, url, { authenticate });
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
     const candidate = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
     if (!candidate.startsWith(root + path.sep) && candidate !== root) return json(res, 403, { error: "Forbidden" });

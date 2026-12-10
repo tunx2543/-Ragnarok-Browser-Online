@@ -6,6 +6,7 @@ import { RoGameEngine } from "./ro-engine.js";
 import { RoWebSocketClient } from "./ws-client.js";
 import { RoGameHud } from "./game-hud.js";
 import { renderGrfInspector } from "./grf-inspector.js";
+import { renderTigrisAdminUpload } from "./tigris-admin-ui.js";
 import { sprSpriteCanvas } from "./ro-sprite-assets.js";
 import { GM_EMAIL, importRoAssetZips, fetchRoAssetManifest, fetchTigrisObjects } from "./ro-asset-library.js";
 import {
@@ -29,6 +30,7 @@ app.innerHTML = `
       <nav class="top-tabs" aria-label="Workspace tabs">
         <button type="button" class="tab-btn active" data-tab="play">เข้าเล่นเกม</button>
         <button type="button" class="tab-btn" data-tab="inspector">ตรวจไฟล์ GRF</button>
+        <button type="button" class="tab-btn" data-tab="admin-upload">Admin Upload</button>
         <button type="button" class="tab-btn" data-tab="backend">สถานะระบบ &amp; Social</button>
       </nav>
     </header>
@@ -169,6 +171,17 @@ app.innerHTML = `
       </article>
     </section>
 
+    <section class="tab-pane" data-pane="admin-upload" hidden>
+      <article class="card">
+        <div class="card-head">
+          <p class="eyebrow">TIGRIS OBJECT STORAGE · S3 MULTIPART (64 MB/PART)</p>
+          <h2>Admin Upload — อัปโหลด GRF ขนาดใหญ่ (Resumable)</h2>
+          <p class="muted">อัปโหลดไฟล์ data.grf และ official_data.grf เข้า Bucket ro-game-assets บน Tigris โดยเก็บชื่อไฟล์เดิม ไม่บีบอัด และบันทึกความคืบหน้าลง IndexedDB</p>
+        </div>
+        <div id="tigris-admin-host"></div>
+      </article>
+    </section>
+
     <section class="tab-pane" data-pane="backend" hidden>
       <div class="backend-grid">
         <article class="card">
@@ -232,19 +245,36 @@ function openInspectorView() {
   });
 }
 
+let adminUploadController = null;
+
+function openAdminUploadView() {
+  if (!adminUploadController) {
+    adminUploadController = renderTigrisAdminUpload(document.querySelector("#tigris-admin-host"), {
+      getSupabaseSession: () => activeSession
+    });
+  } else {
+    adminUploadController.refresh();
+  }
+}
+
+function activateTab(target) {
+  document.querySelectorAll(".top-tabs .tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === target));
+  document.querySelectorAll(".tab-pane").forEach(p => {
+    p.hidden = p.dataset.pane !== target;
+  });
+  if (target === "inspector") {
+    openInspectorView();
+  } else if (target === "admin-upload") {
+    openAdminUploadView();
+  } else if (target === "backend") {
+    refreshBackendStatus();
+  }
+}
+
 // Workspace Tabs
 document.querySelectorAll(".top-tabs .tab-btn").forEach(btn => {
   btn.addEventListener("click", () => {
-    const target = btn.dataset.tab;
-    document.querySelectorAll(".top-tabs .tab-btn").forEach(b => b.classList.toggle("active", b === btn));
-    document.querySelectorAll(".tab-pane").forEach(p => {
-      p.hidden = p.dataset.pane !== target;
-    });
-    if (target === "inspector") {
-      openInspectorView();
-    } else if (target === "backend") {
-      refreshBackendStatus();
-    }
+    activateTab(btn.dataset.tab);
   });
 });
 
@@ -552,6 +582,7 @@ document.querySelector("#btn-logout").addEventListener("click", async () => {
   document.querySelector("#char-lobby").hidden = true;
   if (supabaseReady) document.querySelector("#supabase-auth-form").hidden = false;
   else document.querySelector("#local-auth-form").hidden = false;
+  adminUploadController?.clearMemoryToken();
   setAuthMessage("ออกจากระบบแล้ว");
 });
 
@@ -662,6 +693,7 @@ ws.on("auth:ok", async msg => {
   renderCharacterList();
   await loadPersistentAssetLibrary();
   updateCharPreview();
+  adminUploadController?.refresh();
 });
 
 ws.on("auth:error", msg => setAuthMessage(msg.message || "ยืนยันตัวตนไม่สำเร็จ", true));
@@ -771,3 +803,6 @@ async function refreshBackendStatus() {
 document.querySelector("#btn-refresh-backend").addEventListener("click", refreshBackendStatus);
 
 initAuthUi();
+if (window.location.pathname === "/admin-upload" || window.location.hash === "#admin-upload") {
+  activateTab("admin-upload");
+}
