@@ -529,7 +529,7 @@ function renderGrfEntries(container, entries, file, query = "") {
   });
   container.append(batch);
   const categories = document.createElement("div"); categories.className = "grf-quick-filters";
-  for (const pair of [["SPR",".spr"],["ACT",".act"],["Monster","monster"],["Item","item"],["NPC","npc"],["Maps",".gnd"]]) {
+  for (const pair of [["SPR",".spr"],["ACT",".act"],["Monster","monster"],["Item","item"],["NPC","npc"],["Maps",".gnd"],["Ground",".gat"],["World",".rsw"]]) {
     const chip = document.createElement("button"); chip.type = "button"; chip.textContent = pair[0];
     chip.addEventListener("click", () => { const input = container.parentElement.querySelector(".grf-search"); if (input) { input.value = pair[1]; input.dispatchEvent(new Event("input")); } });
     categories.append(chip);
