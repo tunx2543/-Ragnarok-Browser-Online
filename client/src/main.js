@@ -7,7 +7,7 @@ import { RoWebSocketClient } from "./ws-client.js";
 import { RoGameHud } from "./game-hud.js";
 import { renderGrfInspector } from "./grf-inspector.js";
 import { sprSpriteCanvas } from "./ro-sprite-assets.js";
-import { GM_EMAIL, importRoAssetZips, fetchRoAssetManifest } from "./ro-asset-library.js";
+import { GM_EMAIL, importRoAssetZips, fetchRoAssetManifest, fetchTigrisObjects } from "./ro-asset-library.js";
 import {
   clearAssetCache,
   getAssetCacheStats,
@@ -59,6 +59,7 @@ app.innerHTML = `
               3. รองรับ GRF เวอร์ชัน <code>0x200</code> และ <code>0x300</code> สำหรับแผนที่ (RSW/GND/GAT), โมเดล (RSM) และตัวละคร/มอนสเตอร์ (SPR/ACT)
             </div>
           </div>
+          <p id="tigris-archive-status" class="muted">คลัง GRF บน Tigris: กำลังตรวจสอบหลังเข้าสู่ระบบ (ตำแหน่งไฟล์ archives/data.grf)</p>
           <div class="grf-cache-tools">
             <span id="grf-cache-status" role="status">กำลังตรวจสอบพื้นที่ Cache...</span>
             <button type="button" id="grf-cache-clear" class="btn-secondary">ล้าง Cache</button>
@@ -300,9 +301,26 @@ async function loadPersistentAssetLibrary() {
   try {
     const records = await fetchRoAssetManifest();
     const count = vfs.mountAssetLibrary(records);
+    let archiveStatus = "";
+    try {
+      const archives = await fetchTigrisObjects("archives/");
+      for (const object of archives.filter(item => /\\.(grf|gpf)$/i.test(item.key))) {
+        const mounted = await vfs.mountRemoteGrf(object.key, object.size, info => {
+          status.textContent = `กำลังอ่าน ${object.key}: ${info.message || info.stage}`;
+        });
+        archiveStatus += ` · Tigris ${mounted.name} (${mounted.entries.toLocaleString()} entries)`;
+      }
+      const archiveHost = document.querySelector("#tigris-archive-status");
+      if (archiveHost) archiveHost.textContent = archives.length
+        ? `Tigris: พบ ${archives.length} object ใน archives/ ${archiveStatus}`
+        : "Tigris: ยังไม่พบ GRF ใน archives/ — อัปโหลดไฟล์ไปที่ ro-game-assets/archives/data.grf";
+    } catch (storageError) {
+      const archiveHost = document.querySelector("#tigris-archive-status");
+      if (archiveHost) archiveHost.textContent = "Tigris ยังอ่านไม่ได้: " + storageError.message;
+    }
     status.textContent = count
-      ? `คลังถาวรพร้อมใช้ ${count.toLocaleString()} ไฟล์ · โหลดจาก Supabase อัตโนมัติ`
-      : "ยังไม่มี Asset ในคลังถาวร — GM สามารถนำเข้า ZIP ได้";
+      ? `คลัง Asset พร้อมใช้ ${count.toLocaleString()} รายการ · Supabase เดิม + Tigris${archiveStatus}`
+      : `ยังไม่มี Asset รายชิ้นใน Manifest · Tigris${archiveStatus}`;
     const { data: { user } } = await supabase.auth.getUser();
     const isGm = (user?.email || "").toLowerCase() === GM_EMAIL;
     document.querySelector("#ro-library-picker").hidden = !isGm;
