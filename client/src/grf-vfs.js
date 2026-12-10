@@ -22,7 +22,7 @@ export class GrfVirtualFileSystem {
   }
 
   get mounted() {
-    return this.archives.length > 0;
+    return this.localArchives.length > 0 || this.archives.some(a => a.kind === "remote-grf");
   }
 
   get localArchives() {
