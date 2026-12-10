@@ -236,31 +236,95 @@ export function renderGatPreview(host, gat) {
   host.replaceChildren(canvas);
 }
 
-export function renderGndPreview(host, gnd) {
-  const canvas = document.createElement("canvas");
-  const scale = Math.min(1, 512 / gnd.width, 512 / gnd.height);
-  canvas.width = Math.max(1, Math.floor(gnd.width * scale));
-  canvas.height = Math.max(1, Math.floor(gnd.height * scale));
-  const ctx = canvas.getContext("2d", { alpha: false });
-  const image = ctx.createImageData(canvas.width, canvas.height);
-  for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
-    const sx = Math.min(gnd.width - 1, Math.floor(x / scale));
-    const sy = gnd.height - 1 - Math.min(gnd.height - 1, Math.floor(y / scale));
-    const cube = sy * gnd.width + sx, surface = gnd.topSurfaceIds[cube];
-    let color = [35, 40, 48];
-    if (surface >= 0 && surface < gnd.surfaceTextureIds.length) {
-      const texture = gnd.surfaceTextureIds[surface];
-      if (texture >= 0) {
-        const hue = (texture * 47 + 93) % 360;
-        const c = 0.48, h = hue / 60, xh = c * (1 - Math.abs(h % 2 - 1));
-        const rgb = h < 1 ? [c, xh, 0] : h < 2 ? [xh, c, 0] : h < 3 ? [0, c, xh] : h < 4 ? [0, xh, c] : h < 5 ? [xh, 0, c] : [c, 0, xh];
-        color = rgb.map(v => Math.round((v + 0.18) * 255));
-      }
+export function decodeTga(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 18) throw new Error("TGA header ไม่ครบ");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const idLength = bytes[0], colorMapType = bytes[1], imageType = bytes[2];
+  const width = view.getUint16(12, true), height = view.getUint16(14, true);
+  const depth = bytes[16], descriptor = bytes[17];
+  if (colorMapType !== 0 || ![2,3,10,11].includes(imageType)) throw new Error("รองรับเฉพาะ TGA true-color/grayscale แบบไม่ใช้ color map");
+  if (!width || !height || width * height > 16_777_216) throw new Error("ขนาด TGA เกินขอบเขต");
+  if (![8,16,24,32].includes(depth) || ((imageType===3||imageType===11) && depth!==8)) throw new Error("TGA pixel depth ยังไม่รองรับ");
+  const bytesPerPixel=depth>>3;
+  let offset=18+idLength;
+  if(offset>bytes.length) throw new Error("TGA image ID อยู่นอกไฟล์");
+  const data=new Uint8ClampedArray(width*height*4);
+  const topOrigin=Boolean(descriptor&0x20), rightOrigin=Boolean(descriptor&0x10);
+  let pixelIndex=0;
+  const readPixel=()=>{
+    if(offset+bytesPerPixel>bytes.length) throw new Error("ข้อมูล pixel ใน TGA ถูกตัด");
+    let r,g,b,a=255;
+    if(depth===8){r=g=b=bytes[offset++];}
+    else if(depth===16){
+      const value=bytes[offset]|(bytes[offset+1]<<8); offset+=2;
+      b=Math.round((value&31)*255/31); g=Math.round(((value>>5)&31)*255/31); r=Math.round(((value>>10)&31)*255/31); a=(value&0x8000)?255:0;
+    } else {
+      b=bytes[offset++]; g=bytes[offset++]; r=bytes[offset++]; if(depth===32)a=bytes[offset++];
     }
-    const p = (y * canvas.width + x) * 4;
-    image.data[p] = color[0]; image.data[p + 1] = color[1]; image.data[p + 2] = color[2]; image.data[p + 3] = 255;
+    return [r,g,b,a];
+  };
+  const writePixel=(rgba)=>{
+    const row=Math.floor(pixelIndex/width), col=pixelIndex%width;
+    const x=rightOrigin?width-1-col:col, y=topOrigin?row:height-1-row;
+    const p=(y*width+x)*4;
+    data[p]=rgba[0]; data[p+1]=rgba[1]; data[p+2]=rgba[2]; data[p+3]=rgba[3];
+    pixelIndex++;
+  };
+  const total=width*height, rle=imageType===10||imageType===11;
+  while(pixelIndex<total){
+    if(!rle){writePixel(readPixel());continue;}
+    if(offset>=bytes.length) throw new Error("TGA RLE packet header ไม่ครบ");
+    const packet=bytes[offset++], count=(packet&0x7f)+1;
+    if(pixelIndex+count>total) throw new Error("TGA RLE packet เกินจำนวน pixel");
+    if(packet&0x80){const rgba=readPixel();for(let i=0;i<count;i++)writePixel(rgba);}
+    else for(let i=0;i<count;i++)writePixel(readPixel());
   }
-  ctx.putImageData(image, 0, 0);
-  canvas.title = "GND ground cube / surface index preview (not the original textured render)";
+  return {width,height,data};
+}
+
+export function renderGndPreview(host, gnd, texturePixels = new Map()) {
+  const canvas=document.createElement("canvas");
+  const scale=Math.min(1,1024/gnd.width,1024/gnd.height);
+  canvas.width=Math.max(1,Math.floor(gnd.width*scale));
+  canvas.height=Math.max(1,Math.floor(gnd.height*scale));
+  const ctx=canvas.getContext("2d",{alpha:false});
+  const image=ctx.createImageData(canvas.width,canvas.height);
+  const sample=(value,size)=>{
+    const normalized=value>=0&&value<=1?value:value-Math.floor(value);
+    return Math.max(0,Math.min(size-1,Math.round(normalized*(size-1))));
+  };
+  for(let y=0;y<canvas.height;y++) for(let x=0;x<canvas.width;x++){
+    const sx=Math.min(gnd.width-1,Math.floor(x/scale));
+    const sy=gnd.height-1-Math.min(gnd.height-1,Math.floor(y/scale));
+    const cube=sy*gnd.width+sx, surface=gnd.topSurfaceIds[cube];
+    const p=(y*canvas.width+x)*4;
+    let color=[35,40,48,255];
+    if(surface>=0&&surface<gnd.surfaceTextureIds.length){
+      const textureId=gnd.surfaceTextureIds[surface], texture=texturePixels.get(textureId);
+      if(texture&&texture.width&&texture.height){
+        const tx=Math.min(1,Math.max(0,x/scale-sx)), ty=Math.min(1,Math.max(0,y/scale-(gnd.height-1-sy)));
+        const uv=gnd.surfaceUvs.subarray(surface*8,surface*8+8);
+        const uTop=uv[2]+(uv[3]-uv[2])*tx, uBottom=uv[0]+(uv[1]-uv[0])*tx;
+        const vTop=uv[6]+(uv[7]-uv[6])*tx, vBottom=uv[4]+(uv[5]-uv[4])*tx;
+        const u=uTop+(uBottom-uTop)*ty, v=vTop+(vBottom-vTop)*ty;
+        const ix=sample(u,texture.width), iy=sample(1-v,texture.height), q=(iy*texture.width+ix)*4;
+        color=[texture.data[q],texture.data[q+1],texture.data[q+2],texture.data[q+3]];
+        const vc=gnd.surfaceVertexColors.subarray(surface*16,surface*16+16);
+        let allZero=true; for(let k=0;k<16;k++) if(vc[k]){allZero=false;break;}
+        if(!allZero){
+          const weights=[(1-tx)*ty,tx*ty,(1-tx)*(1-ty),tx*(1-ty)];
+          const channels=[2,1,0,3];
+          color=color.map((value,ch)=>{
+            let factor=0; for(let k=0;k<4;k++) factor+=vc[k*4+channels[ch]]*weights[k]/255;
+            return Math.round(value*factor);
+          });
+        }
+      } else if(textureId>=0) color=[75,82,88,255];
+    }
+    image.data[p]=color[0]; image.data[p+1]=color[1]; image.data[p+2]=color[2]; image.data[p+3]=255;
+  }
+  ctx.putImageData(image,0,0);
+  canvas.title=texturePixels.size?"GND preview using original GRF diffuse textures and surface UVs":"GND geometry preview; original diffuse textures were not found";
   host.replaceChildren(canvas);
 }
