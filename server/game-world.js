@@ -354,8 +354,8 @@ export class GameWorldServer {
         const profile = await this.getProfile(accountId).catch(() => null);
         if (profile?.rathena_account_id) {
           rathenaAccountId = Number(profile.rathena_account_id);
-          const ra = await this.findRathenaAccount(rathenaAccountId).catch(() => null);
-          if (ra && Number(ra.group_id) >= 99) gmLevel = 99;
+          // GM authorization is controlled only by the server-side GM_EMAILS allowlist.
+          // rAthena group_id must not grant GM access to any other Supabase account.
         }
       }
     } else if (!prod && (!process.env.SUPABASE_URL || !process.env.SUPABASE_PUBLISHABLE_KEY)) {
