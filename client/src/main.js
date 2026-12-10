@@ -329,7 +329,7 @@ function crc32(bytes) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 function safeArchivePath(path) {
-  const parts = String(path).replace(/\\\\/g, "/").split("/")
+  const parts = String(path).replace(/\\/g, "/").split("/")
     .filter(part => part && part !== "." && part !== ".." && !/^[a-zA-Z]:$/.test(part));
   return parts.join("/") || "grf-entry.bin";
 }
@@ -423,7 +423,7 @@ function renderGrfEntries(container, entries, file, query = "") {
       } finally { download.disabled = false; }
     });
     item.append(path, meta, download);
-    if (/\\.spr$/i.test(entry.name)) {
+    if (/\.spr$/i.test(entry.name)) {
       const preview = document.createElement("button"); preview.type = "button"; preview.className = "grf-download"; preview.textContent = "ดูภาพ SPR";
       const previewHost = document.createElement("div"); previewHost.className = "grf-spr-preview";
       preview.addEventListener("click", async () => {
