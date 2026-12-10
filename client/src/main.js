@@ -28,7 +28,7 @@ app.innerHTML = `
       <div class="auth-copy"><p class="eyebrow">CLIENT DATA</p><h2>ตรวจสอบไฟล์ GRF</h2><p>เลือก data.grf และ official_data.grf จากเครื่องเพื่อค้นหาและดึงไฟล์ต้นฉบับเป็นรายไฟล์ในเบราว์เซอร์ ข้อมูล GRF จะไม่ถูกอัปโหลด</p></div>
       <label class="archive-picker" for="grf-files"><strong>＋ เลือกไฟล์ GRF</strong><small>รองรับเลือกหลายไฟล์พร้อมกัน · อ่านรายการและดึงไฟล์ที่เลือก</small><input id="grf-files" type="file" accept=".grf,.gpf" multiple /></label>
       <div id="grf-results" class="grf-results" aria-live="polite">ยังไม่ได้เลือกไฟล์</div>
-      <p class="asset-note">ไฟล์ต้นฉบับยังอยู่ในเครื่อง ระบบคลายบีบอัดเฉพาะไฟล์ที่กดดาวน์โหลด ส่วนไฟล์เข้ารหัสจะแจ้งแยก</p>
+      <p class="asset-note">ไฟล์ต้นฉบับยังอยู่ในเครื่อง ระบบคลายบีบอัดเฉพาะไฟล์ที่กดดาวน์โหลด รองรับการถอดรหัส GRF แบบ legacy; รูปแบบเข้ารหัสเฉพาะไคลเอนต์และ LZMA ยังอาจไม่รองรับ</p>
     </section>
     <section class="account-panel" id="account-panel" hidden>
       <div><p class="eyebrow">SIGNED IN</p><h2 id="player-email"></h2><p id="link-status"></p></div>
@@ -512,8 +512,8 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
   const button = document.createElement("button");
   button.type = "button"; button.className = "grf-download";
   button.textContent = ext === "gat" ? "ดูแผนที่เดินได้ GAT" : ext === "gnd" ? "ดูโครงสร้างพื้นดิน GND" : "ตรวจวัตถุฉาก RSW";
-  button.disabled = !(entry.flags & 0x01) || Boolean(entry.flags & 0x06);
-  button.title = button.disabled ? "ไฟล์นี้เป็น directory หรือถูกเข้ารหัสใน GRF" : "อ่านไฟล์จาก GRF ในเครื่องโดยไม่อัปโหลด";
+  button.disabled = !(entry.flags & 0x01);
+  button.title = button.disabled ? "รายการนี้เป็น directory ไม่ใช่ไฟล์" : "อ่านไฟล์จาก GRF ในเครื่องโดยไม่อัปโหลด";
   const host = document.createElement("div"); host.className = "grf-map-preview";
   button.addEventListener("click", async () => {
     button.disabled = true; button.textContent = "กำลังอ่าน " + ext.toUpperCase() + "...";
@@ -572,7 +572,7 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
         const selected = [entry, siblings.gnd, siblings.rsw].filter(Boolean);
         const decoded = {};
         for (const candidate of selected) {
-          if (!(candidate.flags & 0x01) || (candidate.flags & 0x06)) throw new Error(candidate.name + " เป็นไฟล์เข้ารหัสหรือไม่ใช่ไฟล์ข้อมูล");
+          if (!(candidate.flags & 0x01)) throw new Error(candidate.name + " ไม่ใช่ไฟล์ข้อมูล");
         }
         const rawFiles = await Promise.all(selected.map(candidate => extractGrfEntry(file, candidate)));
         selected.forEach((candidate, index) => { decoded[candidate.name.split(".").pop().toLowerCase()] = rawFiles[index]; });
@@ -625,7 +625,7 @@ function renderGrfEntries(container, entries, file, query = "") {
   container.append(summary);
   const batch = document.createElement("button"); batch.type = "button"; batch.className = "grf-batch-button"; batch.textContent = "ดาวน์โหลดผลค้นหาทั้งหมดเป็น ZIP"; batch.disabled = matches.length === 0;
   batch.addEventListener("click", async () => {
-    const eligible = matches.filter(entry => (entry.flags & 0x01) && !(entry.flags & 0x06));
+    const eligible = matches.filter(entry => (entry.flags & 0x01));
     if (!eligible.length) { batch.textContent = "ไม่มีไฟล์ที่รองรับในผลค้นหา"; return; }
     if (eligible.length > 300) { batch.textContent = "จำกัด 300 ไฟล์ต่อ ZIP · เพิ่มคำค้นให้แคบลง"; return; }
     const estimatedBytes = eligible.reduce((sum, entry) => sum + entry.realSize, 0);
@@ -662,8 +662,8 @@ function renderGrfEntries(container, entries, file, query = "") {
     download.type = 'button';
     download.className = 'grf-download';
     download.textContent = 'ดึงไฟล์';
-    download.disabled = !(entry.flags & 0x01) || Boolean(entry.flags & 0x06);
-    download.title = download.disabled ? 'เป็น directory หรือไฟล์เข้ารหัส' : 'คลายบีบอัดและบันทึกไฟล์นี้ลงเครื่อง';
+    download.disabled = !(entry.flags & 0x01);
+    download.title = download.disabled ? 'เป็น directory ไม่ใช่ไฟล์ข้อมูล' : 'คลายบีบอัดและบันทึกไฟล์นี้ลงเครื่อง';
     download.addEventListener('click', async () => {
       download.disabled = true;
       download.textContent = 'กำลังดึง...';
