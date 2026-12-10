@@ -29,3 +29,7 @@
 .grf-map-preview p{margin:0;color:#d5dfd2;font-size:11px;line-height:1.6}
 .grf-map-preview small{color:#aeb8c8;font-size:10px;line-height:1.6;overflow-wrap:anywhere}
 .grf-map-preview canvas{display:block;width:min(100%,512px);height:auto;max-height:420px;object-fit:contain;image-rendering:pixelated;border:1px solid #ffffff16;background:#111722}
+
+.grf-map-layer{display:grid;gap:6px;min-width:0;padding:7px;border:1px solid #ffffff14;border-radius:5px;background:#0d1420}
+.grf-map-layer canvas{width:min(100%,512px);max-height:420px;object-fit:contain}
+.grf-map-preview .grf-map-layer small{overflow-wrap:anywhere}
