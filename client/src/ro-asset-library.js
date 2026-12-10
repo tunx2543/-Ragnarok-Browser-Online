@@ -19,6 +19,36 @@ function categoryFor(path) {
   if (["lub", "txt", "ini", "xml", "json"].includes(ext)) return "TEXT_DATA";
   return "OTHER";
 }
+const REQUEST_TIMEOUT_MS = 45000;
+const MAX_REQUEST_ATTEMPTS = 2;
+
+async function withTimeout(promise, label) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label + ": ใช้เวลาเกิน 45 วินาที เครือข่ายหรือ Storage อาจไม่ตอบสนอง")), REQUEST_TIMEOUT_MS);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function retryRequest(run, label) {
+  let lastError;
+  for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt++) {
+    try {
+      return await withTimeout(run(), label);
+    } catch (error) {
+      lastError = error;
+      if (attempt < MAX_REQUEST_ATTEMPTS) await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  }
+  throw lastError;
+}
+
 async function unzipEntries(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -99,10 +129,14 @@ export async function importRoAssetZips(files, onProgress = () => {}) {
       }
 
       const blob = new Blob([item.data], { type: "application/octet-stream" });
-      const { error: uploadError } = await supabase.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
-        contentType: "application/octet-stream", upsert: true, cacheControl: "31536000"
-      });
-      if (uploadError) throw new Error(path + ": อัปโหลด Storage ไม่สำเร็จ: " + uploadError.message);
+      onProgress({ done, total, path, stage: "uploading", skipped, imported });
+      const uploadResult = await retryRequest(
+        () => supabase.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
+          contentType: "application/octet-stream", upsert: true, cacheControl: "31536000"
+        }),
+        path + " (Storage upload)"
+      );
+      if (uploadResult.error) throw new Error(path + ": อัปโหลด Storage ไม่สำเร็จ: " + uploadResult.error.message);
 
       // Persist each successful file immediately. A later failure cannot hide
       // earlier uploads from the game's VFS manifest.
@@ -111,9 +145,12 @@ export async function importRoAssetZips(files, onProgress = () => {}) {
         extension: path.split(".").pop().toLowerCase(), category: categoryFor(path),
         size_bytes: size, source_batch: file.name, uploaded_by: user.id
       };
-      const { error: manifestError } = await supabase
-        .from("ro_asset_manifest").upsert([row], { onConflict: "path" });
-      if (manifestError) throw new Error(path + ": อัปโหลดแล้วแต่บันทึก Manifest ไม่สำเร็จ: " + manifestError.message);
+      onProgress({ done, total, path, stage: "manifest", skipped, imported });
+      const manifestResult = await retryRequest(
+        () => supabase.from("ro_asset_manifest").upsert([row], { onConflict: "path" }),
+        path + " (Manifest save)"
+      );
+      if (manifestResult.error) throw new Error(path + ": อัปโหลดแล้วแต่บันทึก Manifest ไม่สำเร็จ: " + manifestResult.error.message);
 
       known.set(normalizedPath, size);
       imported++;
