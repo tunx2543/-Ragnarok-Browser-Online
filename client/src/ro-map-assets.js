@@ -284,7 +284,7 @@ export function decodeRsw(input) {
     if (offset + 4 > bytes.length) throw new Error("RSW water level ไม่ครบ");
     water.level = finiteFloat(view, offset, "water level"); offset += 4;
   }
-  if (ver >= 18) {
+  if (ver >= 18 && ver < 26) {
     if (offset + 16 > bytes.length) throw new Error("RSW water properties ไม่ครบ");
     water.type = view.getInt32(offset, true);
     water.waveHeight = finiteFloat(view, offset + 4, "wave height");
@@ -292,7 +292,7 @@ export function decodeRsw(input) {
     water.wavePitch = finiteFloat(view, offset + 12, "wave pitch");
     offset += 16;
   }
-  if (ver >= 19) {
+  if (ver >= 19 && ver < 26) {
     if (offset + 4 > bytes.length) throw new Error("RSW water cycle ไม่ครบ");
     water.cycle = view.getInt32(offset, true);
     offset += 4;
