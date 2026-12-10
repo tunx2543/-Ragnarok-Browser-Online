@@ -138,6 +138,8 @@ export class RoGameHud {
             <button type="button" class="ro-act-btn" id="touch-interact">Loot / Talk</button>
             <button type="button" class="ro-act-btn" id="touch-skill-1">Skill 1</button>
             <button type="button" class="ro-act-btn" id="touch-heal">Potion</button>
+            <button type="button" class="ro-act-btn small-turn" id="touch-turn-l" title="หมุนตัวละครซ้าย">↶ หันซ้าย</button>
+            <button type="button" class="ro-act-btn small-turn" id="touch-turn-r" title="หมุนตัวละครขวา">↷ หันขวา</button>
           </div>
         </div>
 
@@ -237,6 +239,8 @@ export class RoGameHud {
     this.root.querySelector("#touch-interact").addEventListener("click", () => this.interactNearest());
     this.root.querySelector("#touch-skill-1").addEventListener("click", () => this.triggerHotkey(0));
     this.root.querySelector("#touch-heal").addEventListener("click", () => this.useQuickPotion());
+    this.root.querySelector("#touch-turn-l").addEventListener("click", () => this.ws.turn(-1));
+    this.root.querySelector("#touch-turn-r").addEventListener("click", () => this.ws.turn(1));
 
     // Virtual Joystick
     const joy = this.root.querySelector("#hud-joystick");
@@ -317,6 +321,8 @@ export class RoGameHud {
       if (k === "g" && (this.char?.gmLevel || 0) >= 99) return this.toggleWindow("gm");
       if (k === "q") return this.engine.rotateCamera(Math.PI / 8);
       if (k === "e") return this.engine.rotateCamera(-Math.PI / 8);
+      if (k === "z") return this.ws.turn(-1);
+      if (k === "c") return this.ws.turn(1);
 
       if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"].includes(k)) {
         this.keysDown.add(k);
@@ -897,22 +903,41 @@ export class RoGameHud {
         this.ws.createParty(name);
       });
     } else {
-      secParty.innerHTML = `
-        <h4>ปาร์ตี้: ${this.party.name}</h4>
-        <div class="ro-party-members">
-          ${this.party.members.map(m => `<div><strong>${m.name}</strong><small>Lv.${m.baseLv} (${m.map}) · HP ${m.hp}/${m.maxHp}</small></div>`).join("")}
-        </div>
-        <form class="ro-inline-form" id="party-invite-form">
-          <input type="text" id="party-invite-name" placeholder="ชื่อตัวละครที่ต้องการชวน" />
-          <button type="submit">ชวนเข้าปาร์ตี้</button>
-          <button type="button" id="party-leave-btn" class="danger">ออกจากปาร์ตี้</button>
-        </form>
-      `;
-      secParty.querySelector("#party-invite-form").addEventListener("submit", e => {
+      const hdr = document.createElement("h4");
+      hdr.textContent = `ปาร์ตี้: ${this.party.name}`;
+      const membersWrap = document.createElement("div");
+      membersWrap.className = "ro-party-members";
+      for (const m of this.party.members || []) {
+        const row = document.createElement("div");
+        const mName = document.createElement("strong");
+        mName.textContent = m.name;
+        const mInfo = document.createElement("small");
+        mInfo.textContent = `Lv.${m.baseLv} (${m.map}) · HP ${m.hp}/${m.maxHp}`;
+        row.append(mName, mInfo);
+        membersWrap.append(row);
+      }
+      const inviteForm = document.createElement("form");
+      inviteForm.className = "ro-inline-form";
+      inviteForm.id = "party-invite-form";
+      const inviteInput = document.createElement("input");
+      inviteInput.type = "text";
+      inviteInput.id = "party-invite-name";
+      inviteInput.placeholder = "ชื่อตัวละครที่ต้องการชวน";
+      const inviteBtn = document.createElement("button");
+      inviteBtn.type = "submit";
+      inviteBtn.textContent = "ชวนเข้าปาร์ตี้";
+      const leaveBtn = document.createElement("button");
+      leaveBtn.type = "button";
+      leaveBtn.id = "party-leave-btn";
+      leaveBtn.className = "danger";
+      leaveBtn.textContent = "ออกจากปาร์ตี้";
+      inviteForm.append(inviteInput, inviteBtn, leaveBtn);
+      inviteForm.addEventListener("submit", e => {
         e.preventDefault();
-        this.ws.inviteParty(secParty.querySelector("#party-invite-name").value.trim());
+        this.ws.inviteParty(inviteInput.value.trim());
       });
-      secParty.querySelector("#party-leave-btn").addEventListener("click", () => this.ws.leaveParty());
+      leaveBtn.addEventListener("click", () => this.ws.leaveParty());
+      secParty.append(hdr, membersWrap, inviteForm);
     }
 
     const secFriends = document.createElement("div");
@@ -1088,7 +1113,14 @@ export class RoGameHud {
 
       if (item.kind === "monster" || item.kind === "player") {
         const pct = Math.max(0, Math.min(100, ((ent.hp || 0) / Math.max(1, ent.maxHp || 1)) * 100));
-        label.innerHTML = `<span>${ent.name}${ent.lv ? ` Lv.${ent.lv}` : ""}</span><i class="mini-hp"><b style="width:${pct}%"></b></i>`;
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = `${ent.name}${ent.lv ? ` Lv.${ent.lv}` : ""}`;
+        const hpBar = document.createElement("i");
+        hpBar.className = "mini-hp";
+        const hpFill = document.createElement("b");
+        hpFill.style.width = `${pct}%`;
+        hpBar.append(hpFill);
+        label.append(nameSpan, hpBar);
       } else {
         label.textContent = ent.name || "";
       }

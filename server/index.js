@@ -2,11 +2,19 @@ import http from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkRathenaDatabase, findRathenaAccount } from "./rathena-db.js";
+import {
+  checkRathenaDatabase,
+  deleteRathenaCharacter,
+  findRathenaAccount,
+  isRathenaConfigured,
+  loadRathenaCharacters,
+  saveRathenaCharacter
+} from "./rathena-db.js";
 import { GameWorldServer } from "./game-world.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
+const isProduction = process.env.NODE_ENV === "production";
 const supabaseUrl = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
 const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || "";
 const secretKey = process.env.SUPABASE_SECRET_KEY || "";
@@ -61,7 +69,15 @@ async function readBody(req) {
 }
 async function api(req, res, url) {
   if (url.pathname === "/api/health" && req.method === "GET") {
-    return json(res, 200, { ok: true, service: "ragnarok-browser-online-api", supabaseConfigured: Boolean(supabaseUrl && publishableKey && secretKey), rathenaCredentialsPresent: Boolean(process.env.RATHENA_DB_HOST && process.env.RATHENA_DB_USER && process.env.RATHENA_DB_PASSWORD) });
+    const supabaseConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
+    return json(res, 200, {
+      ok: true,
+      service: "ragnarok-browser-online-api",
+      productionMode: isProduction,
+      localAuthAllowed: !isProduction && !(supabaseUrl && publishableKey),
+      supabaseConfigured,
+      rathenaCredentialsPresent: isRathenaConfigured()
+    });
   }
   if (url.pathname === "/api/announcements" && req.method === "GET") {
     try {
@@ -81,6 +97,12 @@ async function api(req, res, url) {
     if (url.pathname === "/api/rathena/status" && req.method === "GET") {
       try {
         const status = await checkRathenaDatabase();
+        if (!status.connected) {
+          return json(res, 503, {
+            connected: false,
+            error: "ยังไม่ได้ตั้งค่าฐานข้อมูล rAthena MySQL"
+          });
+        }
         return json(res, 200, { connected: status.connected, databaseVersion: status.version });
       } catch {
         return json(res, 503, { connected: false, error: "เชื่อมต่อฐานข้อมูล rAthena ไม่สำเร็จ หรือยังไม่ได้ตั้งค่า MySQL" });
@@ -186,7 +208,13 @@ const gameWorld = new GameWorldServer({
   authenticateToken,
   supabaseRequest: supabase,
   findRathenaAccount,
-  getProfile
+  getProfile,
+  rathenaDb: {
+    isRathenaConfigured,
+    loadRathenaCharacters,
+    saveRathenaCharacter,
+    deleteRathenaCharacter
+  }
 });
 gameWorld.attach(server);
 

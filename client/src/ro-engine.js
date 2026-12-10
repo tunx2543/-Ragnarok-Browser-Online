@@ -930,6 +930,7 @@ export class RoGameEngine {
 
   async syncEntity(entity) {
     let actor = this.actors.get(entity.id);
+    const wasHasPos = Boolean(actor?.hasPos);
     if (!actor) {
       actor = new RoSpriteActor(entity.id, entity.kind, this.shadowTex);
       actor.meta = entity;
@@ -950,7 +951,12 @@ export class RoGameEngine {
     actor.setWorldPosition(pos.x, pos.y, pos.z, !actor.hasPos);
     actor.dir = entity.dir ?? actor.dir;
     actor.action = entity.action ?? "idle";
-    if (entity.isLocal) this.localPlayerId = entity.id;
+    if (entity.isLocal) {
+      this.localPlayerId = entity.id;
+      if (!wasHasPos) {
+        this.camFocus.copy(actor.currentPos);
+      }
+    }
   }
 
   async _loadActorAssets(actor, entity) {
@@ -960,6 +966,9 @@ export class RoGameEngine {
         sex: entity.sex || "M",
         hairId: entity.hairId || 1
       });
+      if (!body) {
+        this.callbacks.onAssetMissing?.(`ไม่พบไฟล์ SPR ของตัวละคร (${entity.job || "novice"}) ใน GRF ที่เลือก`);
+      }
       actor.setBundles(body, head);
     } else if (entity.kind === "monster") {
       const bundle = await this.assets.loadMonsterSprite(entity.sprite || entity.name);

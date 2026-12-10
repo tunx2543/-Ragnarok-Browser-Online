@@ -50,7 +50,14 @@ app.innerHTML = `
             <div class="progress-bar"><div class="progress-fill" id="grf-progress-fill"></div></div>
             <small id="grf-progress-text"></small>
           </div>
-          <div id="grf-mount-list" class="grf-results">ยังไม่ได้เลือกไฟล์ GRF</div>
+          <div id="grf-mount-list" class="grf-results">
+            <div class="ro-empty-note">
+              <strong>วิธีใช้งานไฟล์ GRF ต้นฉบับ (ต้องเลือกก่อนกด Start Game):</strong><br />
+              1. กดปุ่มเลือกไฟล์ด้านบน แล้วเลือก <code>data.grf</code> และ/หรือ <code>official_data.grf</code> จากเครื่องของคุณ<br />
+              2. ระบบอ่านไฟล์เฉพาะส่วนที่ใช้งานด้วย <code>File.slice()</code> บนเบราว์เซอร์โดยตรง ไม่มีการอัปโหลดขึ้นเซิร์ฟเวอร์<br />
+              3. รองรับ GRF เวอร์ชัน <code>0x200</code> และ <code>0x300</code> สำหรับแผนที่ (RSW/GND/GAT), โมเดล (RSM) และตัวละคร/มอนสเตอร์ (SPR/ACT)
+            </div>
+          </div>
           <div class="grf-cache-tools">
             <span id="grf-cache-status" role="status">กำลังตรวจสอบพื้นที่ Cache...</span>
             <button type="button" id="grf-cache-clear" class="btn-secondary">ล้าง Cache</button>
@@ -105,6 +112,17 @@ app.innerHTML = `
                 </div>
                 <div class="form-stack">
                   <label>ชื่อตัวละคร<input id="new-char-name" type="text" minlength="2" maxlength="24" required placeholder="เช่น KafraKnight" /></label>
+                  <label>อาชีพเริ่มต้น
+                    <select id="new-char-job">
+                      <option value="novice">Novice (โนวิซ)</option>
+                      <option value="swordsman">Swordsman (นักดาบ)</option>
+                      <option value="mage">Mage (นักเวทย์)</option>
+                      <option value="archer">Archer (นักธนู)</option>
+                      <option value="acolyte">Acolyte (นักบวช)</option>
+                      <option value="merchant">Merchant (พ่อค้า)</option>
+                      <option value="thief">Thief (โจร)</option>
+                    </select>
+                  </label>
                   <div class="two-col">
                     <label>เพศ
                       <select id="new-char-sex">
@@ -116,7 +134,7 @@ app.innerHTML = `
                       <input id="new-char-hair" type="number" min="1" max="25" value="1" />
                     </label>
                   </div>
-                  <button type="submit" class="btn-primary">สร้างตัวละคร (Novice)</button>
+                  <button type="submit" class="btn-primary">สร้างตัวละคร</button>
                 </div>
               </div>
             </form>
@@ -275,23 +293,31 @@ document.querySelector("#grf-files").addEventListener("change", async event => {
       const card = document.createElement("div");
       card.className = "grf-result";
       card.dataset.state = "ok";
-      card.innerHTML = `<strong>${m.name}</strong><small>${m.entries.toLocaleString()} ไฟล์ · ${m.fromCache ? "ใช้ IndexedDB Cache เดิม" : `อ่าน GRF v0x${(m.version || 0x200).toString(16)}`}</small>`;
+      const title = document.createElement("strong");
+      title.textContent = m.name;
+      const meta = document.createElement("small");
+      meta.textContent = `${m.entries.toLocaleString()} ไฟล์ · ${m.fromCache ? "ใช้ IndexedDB Cache เดิม" : `อ่าน GRF v0x${(m.version || 0x200).toString(16)}`}`;
+      card.append(title, meta);
       list.append(card);
     }
     await refreshCacheStatus();
-    updateNovicePreview();
+    updateCharPreview();
     renderCharacterList();
   } catch (err) {
     const card = document.createElement("div");
     card.className = "grf-result";
     card.dataset.state = "error";
-    card.innerHTML = `<strong>อ่าน GRF ไม่สำเร็จ</strong><small>${err.message}</small>`;
+    const title = document.createElement("strong");
+    title.textContent = "อ่าน GRF ไม่สำเร็จ";
+    const detail = document.createElement("small");
+    detail.textContent = err.message;
+    card.append(title, detail);
     list.replaceChildren(card);
   }
 });
 
-// Live Novice SPR+ACT Preview in Character Creator
-async function updateNovicePreview() {
+// Live SPR+ACT Preview in Character Creator
+async function updateCharPreview() {
   const canvas = document.querySelector("#char-preview-canvas");
   const note = document.querySelector("#char-preview-note");
   const ctx = canvas.getContext("2d");
@@ -301,12 +327,13 @@ async function updateNovicePreview() {
     note.textContent = "เลือก GRF เพื่อดู Sprite จริง";
     return;
   }
+  const job = document.querySelector("#new-char-job").value || "novice";
   const sex = document.querySelector("#new-char-sex").value;
   const hairId = Number(document.querySelector("#new-char-hair").value) || 1;
   try {
-    const { body, head } = await assets.loadPlayerSprites({ job: "novice", sex, hairId });
+    const { body, head } = await assets.loadPlayerSprites({ job, sex, hairId });
     if (!body?.spr) {
-      note.textContent = "ไม่พบ Novice SPR ใน GRF นี้";
+      note.textContent = `ไม่พบ ${job.toUpperCase()} SPR ใน GRF นี้`;
       return;
     }
     const drawBundle = (bundle, offsetX = 0, offsetY = 0) => {
@@ -334,23 +361,28 @@ async function updateNovicePreview() {
       const ay = (bAnchor?.y || 0) - (hAnchor?.y || 0);
       drawBundle(head, ax, ay);
     }
-    note.textContent = `Sprite จริงจาก GRF (${sex}, ผม #${hairId})`;
+    note.textContent = `Sprite จริงจาก GRF (${job}, ${sex}, ผม #${hairId})`;
   } catch {
     note.textContent = "อ่าน Sprite ตัวอย่างไม่สำเร็จ";
   }
 }
-document.querySelector("#new-char-sex").addEventListener("change", updateNovicePreview);
-document.querySelector("#new-char-hair").addEventListener("input", updateNovicePreview);
+document.querySelector("#new-char-job").addEventListener("change", updateCharPreview);
+document.querySelector("#new-char-sex").addEventListener("change", updateCharPreview);
+document.querySelector("#new-char-hair").addEventListener("input", updateCharPreview);
 
-// Auth Setup (Supabase or Local Standalone)
+// Auth Setup (Supabase or non-production Local Dev Mode)
 async function initAuthUi() {
   const sbForm = document.querySelector("#supabase-auth-form");
   const localForm = document.querySelector("#local-auth-form");
   const note = document.querySelector("#auth-env-note");
 
+  const health = await fetch("/api/health").then(r => r.json()).catch(() => null);
+
   if (supabaseReady) {
     sbForm.hidden = false;
-    note.textContent = "เชื่อมต่อ Supabase Auth + WebSocket Gateway (/ws)";
+    note.textContent = health?.rathenaCredentialsPresent
+      ? "เชื่อมต่อ Supabase Auth + WebSocket Gateway (/ws) + rAthena MySQL"
+      : "เชื่อมต่อ Supabase Auth + WebSocket Gateway (/ws) (ยังไม่ได้ตั้งค่า rAthena MySQL — ข้อมูลตัวละครยังไม่บันทึกลงฐานข้อมูลถาวร)";
     const { data: { session } } = await supabase.auth.getSession();
     if (session) {
       activeSession = session;
@@ -359,10 +391,15 @@ async function initAuthUi() {
     } else {
       setAuthMessage("กรุณาเข้าสู่ระบบหรือสมัครสมาชิก");
     }
+  } else if (health?.productionMode) {
+    sbForm.hidden = true;
+    localForm.hidden = true;
+    note.textContent = "Production Mode ปิดการเข้าสู่ระบบแบบ Local Bypass แล้ว";
+    setAuthMessage("กรุณาตั้งค่า VITE_SUPABASE_URL และ VITE_SUPABASE_PUBLISHABLE_KEY ในสภาพแวดล้อม Production", true);
   } else {
     localForm.hidden = false;
-    note.textContent = "ไม่ได้ตั้งค่า Supabase Env · ใช้โหมด Local Standalone Server (พร้อมสิทธิ์ทดสอบ GM)";
-    setAuthMessage("กรอกชื่อบัญชีเพื่อเชื่อมต่อ WebSocket Server");
+    note.textContent = "โหมดพัฒนา Local Server ชั่วคราว (ยังไม่ได้ตั้งค่า Supabase / rAthena MySQL · ปิดสิทธิ์ GM อัตโนมัติ)";
+    setAuthMessage("กรอกชื่อบัญชีผู้เล่นเพื่อเชื่อมต่อ WebSocket Server");
   }
 }
 
@@ -414,9 +451,10 @@ document.querySelector("#btn-logout").addEventListener("click", async () => {
 document.querySelector("#char-create-form").addEventListener("submit", e => {
   e.preventDefault();
   const name = document.querySelector("#new-char-name").value.trim();
+  const job = document.querySelector("#new-char-job").value || "novice";
   const sex = document.querySelector("#new-char-sex").value;
   const hairId = Number(document.querySelector("#new-char-hair").value) || 1;
-  ws.createChar({ name, sex, hairId });
+  ws.createChar({ name, job, sex, hairId });
   document.querySelector("#new-char-name").value = "";
 });
 
@@ -430,20 +468,30 @@ function renderCharacterList() {
   for (const ch of currentCharacters) {
     const card = document.createElement("div");
     card.className = "char-card";
-    card.innerHTML = `
-      <div>
-        <strong>${ch.name}</strong>
-        <small>${ch.job.toUpperCase()} · Base ${ch.baseLv} / Job ${ch.jobLv} · ${ch.map} · ${(ch.zeny || 0).toLocaleString()}z</small>
-      </div>
-      <div class="char-actions">
-        <button type="button" class="btn-primary small enter-btn">${vfs.mounted ? "เข้าสู่เกม" : "เลือก GRF ก่อน"}</button>
-        <button type="button" class="btn-secondary small del-btn">ลบ</button>
-      </div>
-    `;
-    const enterBtn = card.querySelector(".enter-btn");
+    const info = document.createElement("div");
+    const nameEl = document.createElement("strong");
+    nameEl.textContent = ch.name;
+    const metaEl = document.createElement("small");
+    metaEl.textContent = `${ch.job.toUpperCase()} · Base ${ch.baseLv} / Job ${ch.jobLv} · ${ch.map} · ${(ch.zeny || 0).toLocaleString()}z`;
+    info.append(nameEl, metaEl);
+
+    const actions = document.createElement("div");
+    actions.className = "char-actions";
+    const enterBtn = document.createElement("button");
+    enterBtn.type = "button";
+    enterBtn.className = "btn-primary small enter-btn";
+    enterBtn.textContent = vfs.mounted ? "Start Game (เข้าสู่เกม)" : "เลือก GRF ก่อน";
     enterBtn.disabled = !vfs.mounted;
     enterBtn.addEventListener("click", () => enterWorld(ch.id));
-    card.querySelector(".del-btn").addEventListener("click", () => ws.deleteChar(ch.id));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-secondary small del-btn";
+    delBtn.textContent = "ลบ";
+    delBtn.addEventListener("click", () => ws.deleteChar(ch.id));
+
+    actions.append(enterBtn, delBtn);
+    card.append(info, actions);
     host.append(card);
   }
 }
@@ -457,6 +505,9 @@ function ensureEngineAndHud() {
       },
       onEntitySelect: (entityId, entityKind) => {
         hud?.handleEntitySelect(entityId, entityKind);
+      },
+      onAssetMissing: msg => {
+        hud?.showToast(msg);
       },
       onFrame: dt => {
         hud?.onEngineFrame(dt);
@@ -497,11 +548,12 @@ ws.on("auth:ok", msg => {
   document.querySelector("#supabase-auth-form").hidden = true;
   document.querySelector("#local-auth-form").hidden = true;
   document.querySelector("#char-lobby").hidden = false;
-  document.querySelector("#lobby-account-label").textContent = `${msg.account.email}${msg.account.gmLevel >= 99 ? " (GM 99)" : ""} · ${msg.mode.toUpperCase()}`;
+  const dbLabel = msg.rathenaConnected ? "rAthena MySQL" : "Session Memory Only (ยังไม่เชื่อม rAthena)";
+  document.querySelector("#lobby-account-label").textContent = `${msg.account.email}${msg.account.gmLevel >= 99 ? " (GM 99)" : ""} · ${msg.mode.toUpperCase()} · ${dbLabel}`;
   currentCharacters = msg.characters || [];
-  setAuthMessage("เชื่อมต่อ Game Server สำเร็จ");
+  setAuthMessage(msg.rathenaConnected ? "เชื่อมต่อ Game Server + rAthena MySQL สำเร็จ" : "เชื่อมต่อ Game Server แล้ว (โหมด Session ชั่วคราว — ยังไม่ได้เชื่อม rAthena MySQL)");
   renderCharacterList();
-  updateNovicePreview();
+  updateCharPreview();
 });
 
 ws.on("auth:error", msg => setAuthMessage(msg.message || "ยืนยันตัวตนไม่สำเร็จ", true));
@@ -563,6 +615,7 @@ ws.on("party:update", msg => hud?.onPartyUpdate(msg.party));
 ws.on("chat:message", msg => hud?.onChatMessage(msg));
 ws.on("gm:announce", msg => hud?.showAnnouncement(msg.text, msg.sender));
 ws.on("mode:changed", msg => hud?.onModeChanged(msg.mode, msg.by));
+ws.on("char:saved", msg => hud?.showToast(msg.message));
 ws.on("toast", msg => hud?.showToast(msg.message));
 ws.on("error", msg => {
   if (!gameView.hidden) hud?.showToast(msg.message);
@@ -592,7 +645,11 @@ async function refreshBackendStatus() {
     for (const item of ann.announcements || []) {
       const card = document.createElement("div");
       card.className = "announce-item";
-      card.innerHTML = `<strong>${item.title}</strong><p>${item.body}</p>`;
+      const titleEl = document.createElement("strong");
+      titleEl.textContent = item.title || "";
+      const bodyEl = document.createElement("p");
+      bodyEl.textContent = item.body || "";
+      card.append(titleEl, bodyEl);
       annHost.append(card);
     }
     if (!annHost.childElementCount) {

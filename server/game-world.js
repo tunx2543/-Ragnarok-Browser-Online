@@ -32,14 +32,17 @@ function dist(ax, ay, bx, by) {
 }
 
 export class GameWorldServer {
-  constructor({ authenticateToken, supabaseRequest, findRathenaAccount, getProfile }) {
+  constructor({ authenticateToken, supabaseRequest, findRathenaAccount, getProfile, rathenaDb = null, allowLocalGm = false, isProduction = undefined }) {
     this.authenticateToken = authenticateToken;
     this.supabaseRequest = supabaseRequest;
     this.findRathenaAccount = findRathenaAccount;
     this.getProfile = getProfile;
+    this.rathenaDb = rathenaDb;
+    this.allowLocalGm = Boolean(allowLocalGm);
+    this.isProduction = isProduction;
 
     this.mode = RO_MODES.PRE_RENEWAL;
-    this.accounts = new Map(); // accountId -> { id, email, gmLevel, characters: [] }
+    this.accounts = new Map(); // accountId -> { id, email, gmLevel, rathenaAccountId, characters: [] }
     this.clients = new Map(); // ws -> session
     this.maps = new Map(); // mapName -> { name, npcs, warps, monsters, drops }
     this.parties = new Map(); // partyId -> { id, name, leaderId, memberIds: Set<charId> }
@@ -146,17 +149,19 @@ export class GameWorldServer {
     return email ? list.includes(email.toLowerCase()) : false;
   }
 
-  _getOrCreateAccount(id, email, gmLevel = 0) {
+  _getOrCreateAccount(id, email, gmLevel = 0, rathenaAccountId = null) {
     if (!this.accounts.has(id)) {
       this.accounts.set(id, {
         id,
         email,
         gmLevel,
+        rathenaAccountId,
         characters: []
       });
     } else {
       const acc = this.accounts.get(id);
-      acc.gmLevel = Math.max(acc.gmLevel, gmLevel);
+      acc.gmLevel = gmLevel;
+      if (rathenaAccountId) acc.rathenaAccountId = rathenaAccountId;
     }
     return this.accounts.get(id);
   }
@@ -203,6 +208,7 @@ export class GameWorldServer {
 
       ws.on("close", () => {
         if (session.char) {
+          this._persistCharIfLinked(session.account, session.char).catch(() => {});
           const mapName = session.char.map;
           this._broadcastToMap(mapName, { type: "entity:remove", id: session.char.id }, session.char.id);
         }
@@ -264,9 +270,11 @@ export class GameWorldServer {
       case "char:select":
         return this._handleCharSelect(session, msg);
       case "char:save":
-        return this._send(session.ws, { type: "toast", message: "บันทึกข้อมูลตัวละครบน Server แล้ว" });
+        return this._handleCharSave(session);
       case "move":
         return this._handleMove(session, msg);
+      case "turn":
+        return this._handleTurn(session, msg);
       case "attack":
         return this._handleAttackRequest(session, msg);
       case "skill:use":
@@ -303,10 +311,36 @@ export class GameWorldServer {
     }
   }
 
+  async _persistCharIfLinked(account, char) {
+    if (!account?.rathenaAccountId || !this.rathenaDb?.saveRathenaCharacter) {
+      return { saved: false, reason: "rathena_not_connected" };
+    }
+    return this.rathenaDb.saveRathenaCharacter(account.rathenaAccountId, char);
+  }
+
+  async _handleCharSave(session) {
+    if (!session.char) return;
+    const res = await this._persistCharIfLinked(session.account, session.char);
+    if (res.saved) {
+      return this._send(session.ws, {
+        type: "char:saved",
+        savedToRathena: true,
+        message: "บันทึกตัวละครลงฐานข้อมูล rAthena MySQL สำเร็จ"
+      });
+    }
+    return this._send(session.ws, {
+      type: "char:saved",
+      savedToRathena: false,
+      message: "บันทึกข้อมูลชั่วคราวในเซสชันเซิร์ฟเวอร์แล้ว (ยังไม่เชื่อมต่อ rAthena MySQL — ข้อมูลไม่ได้เขียนลงฐานข้อมูลถาวร)"
+    });
+  }
+
   async _handleAuth(session, msg) {
+    const prod = this.isProduction !== undefined ? this.isProduction : process.env.NODE_ENV === "production";
     let accountId = null;
     let email = "adventurer@local";
     let gmLevel = 0;
+    let rathenaAccountId = null;
 
     if (msg.token && this.authenticateToken) {
       const auth = await this.authenticateToken(msg.token);
@@ -319,32 +353,51 @@ export class GameWorldServer {
       if (this.getProfile && this.findRathenaAccount) {
         const profile = await this.getProfile(accountId).catch(() => null);
         if (profile?.rathena_account_id) {
-          const ra = await this.findRathenaAccount(profile.rathena_account_id).catch(() => null);
+          rathenaAccountId = Number(profile.rathena_account_id);
+          const ra = await this.findRathenaAccount(rathenaAccountId).catch(() => null);
           if (ra && Number(ra.group_id) >= 99) gmLevel = 99;
         }
       }
-    } else if (!process.env.SUPABASE_URL || !process.env.SUPABASE_PUBLISHABLE_KEY) {
-      // Local standalone server mode when Supabase Auth env vars are not configured
+    } else if (!prod && (!process.env.SUPABASE_URL || !process.env.SUPABASE_PUBLISHABLE_KEY)) {
+      // Local standalone dev mode ONLY when not in production and Supabase Auth is unconfigured.
+      // Regular players never get GM privileges; only explicit dev/test opt-in can act as GM.
       const name = String(msg.username || "Player").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 20) || "Player";
       accountId = `local_${name.toLowerCase()}`;
       email = `${name}@local`;
-      // Grant GM testing level only in unconfigured local dev mode
-      gmLevel = 99;
+      const localGmOptIn = this.allowLocalGm || process.env.ALLOW_LOCAL_GM === "true";
+      const localGmUser = process.env.LOCAL_GM_USER ? process.env.LOCAL_GM_USER.toLowerCase() : null;
+      if (localGmOptIn && (!localGmUser || localGmUser === name.toLowerCase())) {
+        gmLevel = 99;
+      }
     } else {
-      return this._send(session.ws, { type: "auth:error", message: "กรุณาเข้าสู่ระบบผ่าน Supabase Auth" });
+      return this._send(session.ws, {
+        type: "auth:error",
+        message: prod ? "Production mode ต้องเข้าสู่ระบบผ่าน Supabase Auth ก่อนเข้าเล่นเกม" : "กรุณาเข้าสู่ระบบผ่าน Supabase Auth"
+      });
     }
 
-    const account = this._getOrCreateAccount(accountId, email, gmLevel);
+    const account = this._getOrCreateAccount(accountId, email, gmLevel, rathenaAccountId);
+    let persistenceMode = "session-memory";
+    if (rathenaAccountId && this.rathenaDb?.loadRathenaCharacters && this.rathenaDb?.isRathenaConfigured?.()) {
+      const dbChars = await this.rathenaDb.loadRathenaCharacters(rathenaAccountId).catch(() => null);
+      if (Array.isArray(dbChars)) {
+        account.characters = dbChars;
+        persistenceMode = "rathena-mysql";
+      }
+    }
+
     session.account = account;
     this._send(session.ws, {
       type: "auth:ok",
       account: { id: account.id, email: account.email, gmLevel: account.gmLevel },
       mode: this.mode,
+      persistenceMode,
+      rathenaConnected: persistenceMode === "rathena-mysql",
       characters: account.characters.map(c => this._serializeChar(c))
     });
   }
 
-  _handleCharCreate(session, msg) {
+  async _handleCharCreate(session, msg) {
     const acc = session.account;
     if (acc.characters.length >= 6) {
       return this._send(session.ws, { type: "error", message: "สร้างตัวละครได้สูงสุด 6 ตัว" });
@@ -353,6 +406,24 @@ export class GameWorldServer {
     if (name.length < 2) {
       return this._send(session.ws, { type: "error", message: "ชื่อตัวละครต้องมีอย่างน้อย 2 ตัวอักษร" });
     }
+    if (acc.characters.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+      return this._send(session.ws, { type: "error", message: "มีตัวละครชื่อนี้ในบัญชีแล้ว" });
+    }
+    const allowedStarterJobs = ["novice", "swordsman", "mage", "archer", "acolyte", "merchant", "thief"];
+    const requestedJob = String(msg.job || "novice").toLowerCase();
+    if (!allowedStarterJobs.includes(requestedJob)) {
+      return this._send(session.ws, { type: "error", message: "อาชีพเริ่มต้นไม่ถูกต้อง" });
+    }
+    const starterWeaponByJob = {
+      novice: 1201,
+      swordsman: 1101,
+      mage: 1601,
+      archer: 1701,
+      acolyte: 1601,
+      merchant: 1201,
+      thief: 1201
+    };
+
     const sex = msg.sex === "F" ? "F" : "M";
     const hairId = clamp(Number(msg.hairId) || 1, 1, 25);
 
@@ -361,7 +432,7 @@ export class GameWorldServer {
       accountId: acc.id,
       kind: "player",
       name,
-      job: "novice",
+      job: requestedJob,
       sex,
       hairId,
       baseLv: 1,
@@ -372,7 +443,7 @@ export class GameWorldServer {
       statPoints: 48,
       skillPoints: 1,
       stats: { str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 },
-      equipment: { weapon: 1201, armor: 2301 },
+      equipment: { weapon: starterWeaponByJob[requestedJob] || 1201, armor: 2301 },
       inventory: [
         { itemId: 512, qty: 10 },
         { itemId: 501, qty: 10 },
@@ -403,18 +474,22 @@ export class GameWorldServer {
     char.sp = d.maxSp;
 
     acc.characters.push(char);
+    await this._persistCharIfLinked(acc, char).catch(() => {});
     this._send(session.ws, {
       type: "char:list",
       characters: acc.characters.map(c => this._serializeChar(c))
     });
   }
 
-  _handleCharDelete(session, msg) {
+  async _handleCharDelete(session, msg) {
     const acc = session.account;
     const idx = acc.characters.findIndex(c => c.id === msg.charId);
     if (idx < 0) return;
+    const [removed] = acc.characters.splice(idx, 1);
     if (session.char?.id === msg.charId) session.char = null;
-    acc.characters.splice(idx, 1);
+    if (acc.rathenaAccountId && removed?.rathenaCharId && this.rathenaDb?.deleteRathenaCharacter) {
+      await this.rathenaDb.deleteRathenaCharacter(acc.rathenaAccountId, removed.rathenaCharId).catch(() => {});
+    }
     this._send(session.ws, {
       type: "char:list",
       characters: acc.characters.map(c => this._serializeChar(c))
@@ -544,6 +619,19 @@ export class GameWorldServer {
     char.targetX = clamp(tx, 0, 512);
     char.targetY = clamp(ty, 0, 512);
     session.attackTargetId = null;
+  }
+
+  _handleTurn(session, msg) {
+    const char = session.char;
+    if (!char || char.hp <= 0) return;
+    if (Number.isInteger(msg.dir)) {
+      char.dir = ((msg.dir % 8) + 8) % 8;
+    } else if (msg.delta === 1 || msg.delta === -1) {
+      char.dir = (((char.dir || 0) + msg.delta) % 8 + 8) % 8;
+    } else {
+      return;
+    }
+    this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
   }
 
   _handleAttackRequest(session, msg) {
@@ -936,24 +1024,26 @@ export class GameWorldServer {
     } else if (msg.action === "job_change") {
       const targetJob = RO_JOBS[msg.value];
       if (!targetJob) return;
+      const tier2Map = { swordsman: "knight", mage: "wizard", acolyte: "priest" };
       if (char.job === "novice" && char.jobLv >= 10 && targetJob.tier === 1) {
         char.job = targetJob.id;
         char.jobLv = 1;
         char.jobExp = 0;
-      } else if (targetJob.tier === 2 && char.jobLv >= 40) {
+      } else if (tier2Map[char.job] === targetJob.id && char.jobLv >= 40) {
         char.job = targetJob.id;
         char.jobLv = 1;
         char.jobExp = 0;
       } else {
-        return this._send(session.ws, { type: "toast", message: "Job Level ยังไม่ถึงเกณฑ์" });
+        return this._send(session.ws, { type: "toast", message: "Job Level หรือสายอาชีพยังไม่ตรงเงื่อนไข" });
       }
+      this._persistCharIfLinked(session.account, char).catch(() => {});
       this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
       this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
       this._send(session.ws, { type: "toast", message: `เปลี่ยนอาชีพเป็น ${targetJob.name} สำเร็จ!` });
     } else if (msg.action === "buy") {
       const item = RO_ITEMS[Number(msg.itemId)];
       const qty = clamp(Number(msg.qty) || 1, 1, 100);
-      if (!item) return;
+      if (!item || !Number.isFinite(item.price) || item.price <= 0) return;
       const total = item.price * qty;
       if (char.zeny < total) return this._send(session.ws, { type: "toast", message: "Zeny ไม่พอ" });
       char.zeny -= total;

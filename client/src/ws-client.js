@@ -101,6 +101,13 @@ export class RoWebSocketClient {
     return this.send("move", { x, y });
   }
 
+  turn(dirOrDelta) {
+    if (typeof dirOrDelta === "object" && dirOrDelta !== null) {
+      return this.send("turn", dirOrDelta);
+    }
+    return this.send("turn", { delta: dirOrDelta >= 0 ? 1 : -1 });
+  }
+
   attack(targetId) {
     return this.send("attack", { targetId });
   }
