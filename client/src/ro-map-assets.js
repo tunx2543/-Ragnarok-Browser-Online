@@ -253,16 +253,22 @@ export function decodeRsw(input) {
   if (bytes.length < 6 || r.text(0, 4) !== "GRSW") throw new Error("ไม่พบ RSW header GRSW");
   const major = bytes[4], minor = bytes[5], version = major + "." + minor;
   const ver = major * 10 + minor;
-  if (ver < 12 || ver > 25) {
-    throw new Error("ตัวถอดวัตถุ RSW รองรับรุ่น 1.2–2.5 (พบ " + version + ")");
+  if (ver < 12 || ver > 26) {
+    throw new Error("ตัวถอดวัตถุ RSW รองรับรุ่น 1.2–2.6 (พบ " + version + ")");
   }
 
   let offset = 6;
   let buildNumber = 0;
+  let unknownRenderFlag = 0;
   if (ver >= 25) {
-    if (offset + 4 > bytes.length) throw new Error("RSW 2.5 build header ไม่ครบ");
+    if (offset + 5 > bytes.length) throw new Error("RSW build header ไม่ครบ");
     buildNumber = view.getUint32(offset, true);
-    offset += 4;
+    unknownRenderFlag = bytes[offset + 4];
+    offset += 5;
+  } else if (ver >= 22) {
+    if (offset + 1 > bytes.length) throw new Error("RSW build header ไม่ครบ");
+    buildNumber = bytes[offset];
+    offset += 1;
   }
 
   const fileFieldsNeeded = 40 + 40 + (ver >= 14 ? 40 : 0) + 40;
@@ -274,7 +280,7 @@ export function decodeRsw(input) {
   const scrFile = readCString(bytes, offset, 40); offset += 40;
 
   const water = { level: 0, type: 0, waveHeight: 1, waveSpeed: 2, wavePitch: 50, cycle: 3 };
-  if (ver >= 13) {
+  if (ver >= 13 && ver < 26) {
     if (offset + 4 > bytes.length) throw new Error("RSW water level ไม่ครบ");
     water.level = finiteFloat(view, offset, "water level"); offset += 4;
   }
@@ -334,12 +340,14 @@ export function decodeRsw(input) {
     if (type === 1) {
       let name = "", animationType = 0, animationSpeed = 1, collisionFlags = 0;
       if (ver >= 13) {
-        if (offset + 52 > bytes.length) throw new Error("RSW model metadata ไม่ครบ");
+        const hasBuild162ModelFlag = ver >= 26 && buildNumber >= 162;
+        const metadataSize = hasBuild162ModelFlag ? 53 : 52;
+        if (offset + metadataSize > bytes.length) throw new Error("RSW model metadata ไม่ครบ");
         name = readCString(bytes, offset, 40);
         animationType = view.getInt32(offset + 40, true);
         animationSpeed = finiteFloat(view, offset + 44, "animation speed");
         collisionFlags = view.getInt32(offset + 48, true);
-        offset += 52;
+        offset += metadataSize;
       }
       if (offset + 196 > bytes.length) throw new Error("RSW animated prop ไม่ครบ");
       objects.push({
@@ -349,6 +357,7 @@ export function decodeRsw(input) {
         animationType,
         animationSpeed,
         collisionFlags,
+        modelFlags: ver >= 26 && buildNumber >= 162 ? bytes[offset - 1] : 0,
         model: readCString(bytes, offset, 80),
         node: readCString(bytes, offset + 80, 80),
         position: readPosition(offset + 160),
@@ -404,6 +413,7 @@ export function decodeRsw(input) {
     format: "RSW",
     version,
     buildNumber,
+    unknownRenderFlag,
     byteLength: bytes.length,
     files: { ini: iniFile, gnd: gndFile, gat: gatFile, scr: scrFile },
     water,
