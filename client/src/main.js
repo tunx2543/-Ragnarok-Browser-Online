@@ -507,7 +507,7 @@ function makeStoredZip(files) {
 }
 function downloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
 function normalizeGrfAssetPath(value) {
-  return String(value || "").replace(/\\\\/g, "/").replace(/^\\/+/, "").toLowerCase();
+  return String(value || "").split(String.fromCharCode(92)).join("/").replace(/^[/]+/, "").toLowerCase();
 }
 async function loadGndTexturePixels(file, entries, gnd) {
   const used = new Set();
