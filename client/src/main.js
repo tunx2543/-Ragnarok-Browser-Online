@@ -1,6 +1,7 @@
 import "./style.css";
 import { supabase, supabaseReady } from "./supabase.js";
 import { decodeGat, decodeGnd, decodeRsw, decodeTga, renderGatPreview, renderGndPreview } from "./ro-map-assets.js";
+import { decodeRsm, renderRsmWireframe } from "./ro-model-assets.js";
 import { extractGrfEntry } from "./grf-reader.js";
 import {
   makeArchiveCacheKey, getCachedArchiveIndex, putCachedArchiveIndex,
@@ -644,6 +645,34 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
             ? `3D model · ${object.model || object.name || "(unnamed)"} · ${position} · scale ${object.scale.map(v => v.toFixed(2)).join("/")}`
             : `${object.kind} · ${object.name || "(unnamed)"} · ${position}`;
           host.append(line);
+          if (object.kind === "model" && object.model) {
+            const wanted = normalizeGrfAssetPath(object.model).replace(/\.(rsm2?)$/i, "");
+            const modelEntry = entries.find(candidate => {
+              const candidatePath = normalizeGrfAssetPath(candidate.name).replace(/\.(rsm2?)$/i, "");
+              return candidatePath === wanted || candidatePath.endsWith("/" + wanted) || wanted.endsWith("/" + candidatePath);
+            });
+            if (modelEntry) {
+              const modelButton = document.createElement("button"); modelButton.type = "button"; modelButton.className = "grf-download";
+              modelButton.textContent = "เปิดโมเดลต้นฉบับ: " + modelEntry.name;
+              const modelHost = document.createElement("div"); modelHost.className = "grf-map-preview";
+              modelButton.addEventListener("click", async () => {
+                modelButton.disabled = true; modelButton.textContent = "กำลังแยก RSM...";
+                try {
+                  const model = decodeRsm(await extractCachedGrfEntry(file, modelEntry));
+                  renderRsmWireframe(modelHost, model);
+                  const detail = document.createElement("small");
+                  detail.textContent = `RSM ${model.version} · ${model.totals.vertices.toLocaleString()} vertices · ${model.totals.faces.toLocaleString()} faces · RSW placement ${position} · scale ${object.scale.map(v=>v.toFixed(2)).join("/")}`;
+                  modelHost.append(detail); modelButton.textContent = "โหลดโมเดลแล้ว";
+                } catch (error) { modelButton.textContent = "เปิดโมเดลไม่สำเร็จ"; modelButton.title = error.message; }
+                finally { modelButton.disabled = false; }
+              });
+              host.append(modelButton, modelHost);
+            } else {
+              const missing = document.createElement("small");
+              missing.textContent = "ยังไม่พบ RSM ใน GRF ที่เลือก: " + object.model;
+              host.append(missing);
+            }
+          }
         }
         if (map.objects.length > 40) { const more = document.createElement("small"); more.textContent = `แสดง 40 จาก ${map.objects.length} วัตถุ`; host.append(more); }
       }
@@ -780,6 +809,29 @@ function renderGrfEntries(container, entries, file, query = "") {
       } finally { download.disabled = false; }
     });
     item.append(path, meta, download);
+    if (/\.rsm2?$/i.test(entry.name)) {
+      const preview = document.createElement("button"); preview.type = "button"; preview.className = "grf-download"; preview.textContent = "อ่านโมเดล RSM 3D";
+      const previewHost = document.createElement("div"); previewHost.className = "grf-map-preview";
+      preview.addEventListener("click", async () => {
+        preview.disabled = true; preview.textContent = "กำลังอ่าน RSM...";
+        try {
+          const raw = await extractCachedGrfEntry(file, entry);
+          const model = decodeRsm(raw);
+          renderRsmWireframe(previewHost, model);
+          const info = document.createElement("p");
+          info.textContent = `RSM ${model.version} · nodes ${model.nodeCount} · vertices ${model.totals.vertices.toLocaleString()} · faces ${model.totals.faces.toLocaleString()} · textures ${model.isV2 && model.version === "2.3" ? "per-node" : model.textures.length}`;
+          const textureNames = model.nodes.flatMap(node => model.version === "2.3" ? node.textureNames : node.textureIndices.map(index => model.textures[index] || "(missing texture)"));
+          const textureInfo = document.createElement("small");
+          textureInfo.textContent = "Texture references: " + [...new Set(textureNames)].slice(0, 12).join(" · ") + (textureNames.length > 12 ? " · ..." : "");
+          const note = document.createElement("small");
+          note.textContent = "แสดง wireframe จาก vertex/face ต้นฉบับเพื่อยืนยัน geometry เท่านั้น · ยังไม่ใช่ renderer 3D ที่คำนวณ transform, material และ animation ครบ";
+          previewHost.prepend(info); previewHost.append(textureInfo, note);
+          preview.textContent = "อ่านโมเดล RSM แล้ว";
+        } catch (error) { preview.textContent = "อ่าน RSM ไม่สำเร็จ"; preview.title = error.message; meta.textContent += " · " + error.message; }
+        finally { preview.disabled = false; }
+      });
+      item.append(preview, previewHost);
+    }
     if (/\.spr$/i.test(entry.name)) {
       const preview = document.createElement("button"); preview.type = "button"; preview.className = "grf-download"; preview.textContent = "ดูภาพ SPR";
       const previewHost = document.createElement("div"); previewHost.className = "grf-spr-preview";
