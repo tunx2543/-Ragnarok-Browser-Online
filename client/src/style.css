@@ -33,3 +33,7 @@
 .grf-map-layer{display:grid;gap:6px;min-width:0;padding:7px;border:1px solid #ffffff14;border-radius:5px;background:#0d1420}
 .grf-map-layer canvas{width:min(100%,512px);max-height:420px;object-fit:contain}
 .grf-map-preview .grf-map-layer small{overflow-wrap:anywhere}
+
+.grf-cache-tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;padding:10px 12px;border:1px solid #ffffff14;border-radius:5px;background:#101722}
+.grf-cache-tools span{color:#9eacbf;font-size:10px;line-height:1.6;overflow-wrap:anywhere;flex:1 1 220px}
+.grf-cache-tools button{margin:0;flex:0 0 auto}
