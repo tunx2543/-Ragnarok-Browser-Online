@@ -19,6 +19,19 @@ function categoryFor(path) {
   if (["lub", "txt", "ini", "xml", "json"].includes(ext)) return "TEXT_DATA";
   return "OTHER";
 }
+
+function storageKeyForPath(path) {
+  // Supabase Storage object keys are kept ASCII-safe. Preserve the original
+  // archive path in the manifest, but encode any non-ASCII/unsafe segment
+  // deterministically so Korean and other localized filenames can upload.
+  const encoder = new TextEncoder();
+  const segments = path.split("/").map(segment => {
+    if (/^[A-Za-z0-9._-]+$/.test(segment)) return segment;
+    const hex = Array.from(encoder.encode(segment), byte => byte.toString(16).padStart(2, "0")).join("");
+    return "u-" + hex;
+  });
+  return "assets/" + segments.join("/");
+}
 const REQUEST_TIMEOUT_MS = 45000;
 const MAX_REQUEST_ATTEMPTS = 2;
 
@@ -117,7 +130,7 @@ export async function importRoAssetZips(files, onProgress = () => {}) {
     for (const item of entries) {
       const path = safePath(item.path);
       const normalizedPath = path.toLowerCase();
-      const storagePath = "assets/" + path;
+      const storagePath = storageKeyForPath(path);
       const size = item.data.byteLength;
       const previousSize = known.get(normalizedPath);
 
