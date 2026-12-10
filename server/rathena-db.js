@@ -52,7 +52,12 @@ function config() {
 export function getRathenaPool() {
   if (!isRathenaConfigured()) return null;
   if (!pool) {
-    pool = mysql.createPool(config());
+    try {
+      pool = mysql.createPool(config());
+    } catch (err) {
+      console.warn("[AI Studio] rAthena MySQL pool unavailable — using session memory fallback:", err?.message || err);
+      return null;
+    }
   }
   return pool;
 }

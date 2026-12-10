@@ -1,9 +1,58 @@
 import { decodeGrfEntryPayload } from "./grf-crypto.js";
 import { decodeLzma, isLzmaStream } from "./lzma-decode.js";
 
-function decodeGrfName(bytes) {
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+const eucKrDecoder = (() => {
   try {
-    return new TextDecoder("euc-kr").decode(bytes);
+    return new TextDecoder("euc-kr");
+  } catch {
+    return new TextDecoder("utf-8");
+  }
+})();
+
+function isLikelyUtf8(bytes) {
+  let hasMultiByte = false;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b < 0x80) continue;
+    hasMultiByte = true;
+    // Thai (E0 B8/B9), Hangul/CJK (E1..EF), or 4-byte Unicode (F0..F4)
+    if ((b & 0xe0) === 0xc0) {
+      if (i + 1 >= bytes.length || (bytes[i + 1] & 0xc0) !== 0x80 || b < 0xc2) return false;
+      i += 1;
+    } else if ((b & 0xf0) === 0xe0) {
+      if (i + 2 >= bytes.length || (bytes[i + 1] & 0xc0) !== 0x80 || (bytes[i + 2] & 0xc0) !== 0x80) return false;
+      i += 2;
+    } else if ((b & 0xf8) === 0xf0) {
+      if (i + 3 >= bytes.length || (bytes[i + 1] & 0xc0) !== 0x80 || (bytes[i + 2] & 0xc0) !== 0x80 || (bytes[i + 3] & 0xc0) !== 0x80) return false;
+      i += 3;
+    } else {
+      return false;
+    }
+  }
+  return hasMultiByte;
+}
+
+export function decodeGrfName(bytes) {
+  // Prefer strict UTF-8 when multi-byte sequences match valid UTF-8 (preserves Thai/Korean/Unicode in modern GRFs);
+  // otherwise decode classic Ragnarok CP949/EUC-KR filenames.
+  if (isLikelyUtf8(bytes)) {
+    try {
+      // Check if it contains 3+ byte UTF-8 (Thai/Hangul/CJK) or non-CP949-ambiguous sequences
+      let hasThreePlus = false;
+      for (let i = 0; i < bytes.length; i++) {
+        if ((bytes[i] & 0xf0) === 0xe0 || (bytes[i] & 0xf8) === 0xf0) {
+          hasThreePlus = true;
+          break;
+        }
+      }
+      if (hasThreePlus) return utf8FatalDecoder.decode(bytes);
+    } catch {
+      // Fall through to EUC-KR
+    }
+  }
+  try {
+    return eucKrDecoder.decode(bytes);
   } catch {
     return new TextDecoder("utf-8").decode(bytes);
   }
@@ -123,6 +172,7 @@ export async function readGrf300Table(file, onProgress) {
     pos += 21;
     if (index % 25000 === 0) {
       onProgress?.({ stage: "index", progress: 0.4 + 0.6 * (index / fileCount), message: `กำลังสร้างดัชนี ${index.toLocaleString()}/${fileCount.toLocaleString()}...` });
+      if (index > 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
   onProgress?.({ stage: "done", progress: 1, message: `สร้างดัชนีสำเร็จ ${fileCount.toLocaleString()} รายการ` });
@@ -178,6 +228,7 @@ export async function readGrf200Table(file, onProgress) {
     pos += 17;
     if (index % 25000 === 0) {
       onProgress?.({ stage: "index", progress: 0.4 + 0.6 * (index / fileCount), message: `กำลังสร้างดัชนี ${index.toLocaleString()}/${fileCount.toLocaleString()}...` });
+      if (index > 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
   onProgress?.({ stage: "done", progress: 1, message: `สร้างดัชนีสำเร็จ ${fileCount.toLocaleString()} รายการ` });

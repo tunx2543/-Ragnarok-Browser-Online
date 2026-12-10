@@ -2,10 +2,41 @@ import { decodeGat, decodeGnd, decodeImageAsset, decodeRsw, renderGatPreview, re
 import { decodeRsm, renderRsmWireframe } from "./ro-model-assets.js";
 import { decodeAct, decodeSpr, sprSpriteCanvas } from "./ro-sprite-assets.js";
 import { normalizeGrfPath } from "./grf-reader.js";
-import { fetchRoAssetManifest } from "./ro-asset-library.js";
+import {
+  GM_EMAIL,
+  fetchRoAssetManifest,
+  fetchRoBucketInventory,
+  importGrfEntriesToLibrary
+} from "./ro-asset-library.js";
+import { supabase } from "./supabase.js";
 
-function safeDownloadName(path) {
-  return path.replace(/\\/g, "/").split("/").pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, "_") || "grf-entry.bin";
+export const MAX_ZIP_BATCH_FILES = 30;
+
+const ESSENTIAL_EXTS = new Set([
+  "spr", "act", "rsw", "gnd", "gat", "rsm", "rsm2",
+  "bmp", "tga", "png", "jpg", "jpeg",
+  "lub", "txt", "xml", "ini"
+]);
+const TEXTURE_EXTS = new Set(["bmp", "tga", "png", "jpg", "jpeg"]);
+const DATA_EXTS = new Set(["lub", "txt", "xml", "ini", "json"]);
+
+// Persist batch download tracking across tab switches so SPR-1.zip -> SPR-2.zip never duplicates.
+const sessionDownloadState = {
+  downloadedPaths: new Set(),
+  batchNumbers: new Map()
+};
+
+export function resetInspectorDownloadSession() {
+  sessionDownloadState.downloadedPaths.clear();
+  sessionDownloadState.batchNumbers.clear();
+}
+
+export function safeDownloadName(path) {
+  return String(path || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .pop()
+    .replace(/[/\\:*?"<>|\x00-\x1f]/g, "_") || "grf-entry.bin";
 }
 
 function crc32(bytes) {
@@ -17,39 +48,50 @@ function crc32(bytes) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function safeArchivePath(path) {
-  const parts = String(path)
+export function safeArchivePath(path) {
+  const parts = String(path || "")
     .replace(/\\/g, "/")
     .split("/")
     .filter(part => part && part !== "." && part !== ".." && !/^[a-zA-Z]:$/.test(part));
   return parts.join("/") || "grf-entry.bin";
 }
 
-function makeStoredZip(files) {
+export function entryExtension(name) {
+  const match = normalizeGrfPath(name).match(/\.([^./]+)$/);
+  return (match?.[1] || "FILE").toUpperCase();
+}
+
+export function isEssentialGameAsset(path) {
+  const ext = entryExtension(path).toLowerCase();
+  return ESSENTIAL_EXTS.has(ext);
+}
+
+/**
+ * Builds an uncompressed UTF-8 ZIP Blob while strictly deduplicating normalized paths
+ * and preserving original Thai, Korean, and Unicode filenames.
+ */
+export function makeStoredZip(files) {
   const encoder = new TextEncoder();
   const localParts = [];
   const centralParts = [];
   let offset = 0;
-  const usedNames = new Map();
+  const seenNormalized = new Set();
+  let writtenCount = 0;
+
   for (const file of files) {
-    let safeName = safeArchivePath(file.name);
-    const count = usedNames.get(safeName) || 0;
-    usedNames.set(safeName, count + 1);
-    if (count) {
-      const dot = safeName.lastIndexOf(".");
-      safeName =
-        dot > safeName.lastIndexOf("/")
-          ? safeName.slice(0, dot) + "_" + (count + 1) + safeName.slice(dot)
-          : safeName + "_" + (count + 1);
-    }
+    const safeName = safeArchivePath(file.name);
+    const normKey = normalizeGrfPath(safeName);
+    if (seenNormalized.has(normKey)) continue;
+    seenNormalized.add(normKey);
+
     const name = encoder.encode(safeName);
-    const data = new Uint8Array(file.data);
+    const data = file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data);
     const crc = crc32(data);
     const local = new Uint8Array(30 + name.length);
     const lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(6, 0x0800, true); // UTF-8 filename encoding
     lv.setUint32(14, crc, true);
     lv.setUint32(18, data.length, true);
     lv.setUint32(22, data.length, true);
@@ -71,16 +113,117 @@ function makeStoredZip(files) {
     central.set(name, 46);
     centralParts.push(central);
     offset += local.length + data.length;
+    writtenCount++;
   }
+
   const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
   const end = new Uint8Array(22);
   const ev = new DataView(end.buffer);
   ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(8, files.length, true);
-  ev.setUint16(10, files.length, true);
+  ev.setUint16(8, writtenCount, true);
+  ev.setUint16(10, writtenCount, true);
   ev.setUint32(12, centralSize, true);
   ev.setUint32(16, offset, true);
   return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
+}
+
+/**
+ * Compares mounted local GRF entries against Supabase ro_asset_manifest and (when complete) ro-assets bucket objects.
+ */
+export function classifyGrfInventory(localEntries, manifestRecords = [], bucketInventory = null) {
+  const manifestMap = new Map();
+  for (const row of manifestRecords || []) {
+    const key = normalizeGrfPath(row.path);
+    if (key) manifestMap.set(key, row);
+  }
+  const bucketSet = bucketInventory?.complete ? bucketInventory.objectPaths : null;
+
+  let existingCount = 0;
+  let missingCount = 0;
+  let changedCount = 0;
+  const missingByExt = new Map();
+  const changedByExt = new Map();
+  const items = [];
+  const seen = new Set();
+
+  for (const ref of localEntries || []) {
+    const { archive, entry } = ref;
+    const normPath = normalizeGrfPath(entry.name);
+    if (!normPath || seen.has(normPath)) continue;
+    seen.add(normPath);
+
+    const ext = entryExtension(entry.name);
+    const manifestRow = manifestMap.get(normPath);
+    let status = "missing";
+    let remoteSize = null;
+
+    if (manifestRow) {
+      remoteSize = Number(manifestRow.size_bytes);
+      const missingInBucket = Boolean(bucketSet && manifestRow.storage_path && !bucketSet.has(manifestRow.storage_path));
+      if (missingInBucket) {
+        status = "missing";
+      } else if (remoteSize !== Number(entry.realSize)) {
+        status = "changed";
+      } else {
+        status = "existing";
+      }
+    }
+
+    if (status === "existing") {
+      existingCount++;
+    } else if (status === "changed") {
+      changedCount++;
+      changedByExt.set(ext, (changedByExt.get(ext) || 0) + 1);
+    } else {
+      missingCount++;
+      missingByExt.set(ext, (missingByExt.get(ext) || 0) + 1);
+    }
+
+    items.push({
+      archive,
+      entry,
+      normPath,
+      ext,
+      status,
+      remoteSize,
+      essential: isEssentialGameAsset(entry.name)
+    });
+  }
+
+  return {
+    totalUnique: items.length,
+    existingCount,
+    missingCount,
+    changedCount,
+    missingByExt,
+    changedByExt,
+    items
+  };
+}
+
+/**
+ * Selects up to maxFiles (default 30) unique items of a single file extension,
+ * excluding any paths already downloaded in previous batches.
+ */
+export function selectBatchEntries(
+  items,
+  { extension = null, downloadedPaths = new Set(), includeChanged = false, maxFiles = MAX_ZIP_BATCH_FILES } = {}
+) {
+  const allowedStatuses = includeChanged ? new Set(["missing", "changed"]) : new Set(["missing"]);
+  const candidates = [];
+  const seen = new Set();
+
+  for (const item of items) {
+    if (!allowedStatuses.has(item.status)) continue;
+    if (downloadedPaths.has(item.normPath) || seen.has(item.normPath)) continue;
+    seen.add(item.normPath);
+    candidates.push(item);
+  }
+
+  if (!candidates.length) return { extension: null, items: [] };
+  const targetExt = extension || candidates[0].ext;
+  const batch = candidates.filter(item => item.ext === targetExt).slice(0, Math.max(1, Math.min(MAX_ZIP_BATCH_FILES, maxFiles)));
+  return { extension: targetExt, items: batch };
 }
 
 function downloadBlob(blob, filename) {
@@ -88,7 +231,9 @@ function downloadBlob(blob, filename) {
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.append(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
@@ -243,44 +388,136 @@ function renderActPreview(host, act, spr) {
 }
 
 /**
- * Renders the searchable GRF Inspector & ZIP exporter using the mounted GrfVirtualFileSystem.
+ * Renders the searchable GRF Inspector, Supabase Diff & ZIP Batch Exporter using the mounted GrfVirtualFileSystem.
  */
-export function renderGrfInspector(container, vfs) {
-  if (!vfs.mounted) {
-    container.innerHTML = `<div class="ro-empty-note">กรุณาเลือกไฟล์ data.grf หรือ official_data.grf จากเครื่องก่อนเพื่อค้นหาและแตกไฟล์ต้นฉบับ</div>`;
+export function renderGrfInspector(container, vfs, { onPickGrf } = {}) {
+  if (!container) return;
+  if (!vfs.hasLocalGrf) {
+    container.replaceChildren();
+    const note = document.createElement("div");
+    note.className = "ro-empty-note";
+    note.innerHTML =
+      "<strong>ยังไม่ได้เลือกไฟล์ GRF จากเครื่อง</strong><br />เลือก <code>data.grf</code> และ/หรือ <code>official_data.grf</code> ผ่าน File API เพื่ออ่าน Index แบบแบ่งช่วง (Blob.slice) และเปรียบเทียบกับ Supabase";
+    if (typeof onPickGrf === "function") {
+      const pickBtn = document.createElement("button");
+      pickBtn.type = "button";
+      pickBtn.className = "btn-primary";
+      pickBtn.style.marginTop = "10px";
+      pickBtn.textContent = "＋ เลือกไฟล์ GRF จากเครื่อง";
+      pickBtn.addEventListener("click", onPickGrf);
+      note.append(document.createElement("br"), pickBtn);
+    }
+    container.append(note);
     return;
   }
 
   container.replaceChildren();
+  const localData = vfs.getLocalEntries();
+  const localNames = vfs.localArchives.map(a => a.file?.name || "archive.grf").join(", ");
+
   const summary = document.createElement("p");
   summary.className = "grf-summary";
-  summary.textContent = `Mounted ${vfs.archives.length} GRF (${vfs.totalEntries.toLocaleString()} entries) · คลิกดึงไฟล์หรือดู Preview โดยไม่อัปโหลด`;
+  summary.textContent = `Mounted ${vfs.localArchives.length} GRF (${localNames}) · ${localData.uniqueCount.toLocaleString()} ไฟล์ไม่ซ้ำ (จาก ${localData.rawFileCount.toLocaleString()} รายการใน Index) · อ่านแบบ Blob.slice()`;
+
+  // 4-metric comparison grid (Total / Existing / Missing / Changed)
+  const statsGrid = document.createElement("div");
+  statsGrid.className = "grf-stats-grid";
+  const makeStatCard = (label, key) => {
+    const card = document.createElement("div");
+    card.className = "grf-stat-card";
+    card.dataset.kind = key;
+    const val = document.createElement("strong");
+    val.textContent = "-";
+    const lbl = document.createElement("small");
+    lbl.textContent = label;
+    card.append(val, lbl);
+    return { card, val };
+  };
+  const cardTotal = makeStatCard("ทั้งหมดใน GRF", "total");
+  const cardExisting = makeStatCard("มีแล้วใน Supabase", "existing");
+  const cardMissing = makeStatCard("ไฟล์ที่ขาด", "missing");
+  const cardChanged = makeStatCard("ไฟล์เปลี่ยนแปลง", "changed");
+  cardTotal.val.textContent = localData.uniqueCount.toLocaleString();
+  statsGrid.append(cardTotal.card, cardExisting.card, cardMissing.card, cardChanged.card);
 
   const search = document.createElement("input");
   search.type = "search";
   search.className = "grf-search";
-  search.placeholder = "ค้นหาไฟล์ใน GRF เช่น poring.spr, prontera.gat, .rsm, .bmp";
+  search.placeholder = "ค้นหาไฟล์ใน GRF เช่น poring.spr, prontera.gat, .rsm, .bmp, ภาษาไทย/เกาหลี";
+
+  let activePreset = "all";
+  let activeStatus = "missing";
 
   const quick = document.createElement("div");
   quick.className = "grf-quick-filters";
-  for (const [label, q] of [
+  const presetButtons = [];
+  const presets = [
+    ["ทั้งหมด", "all"],
+    ["จำเป็นต่อเกม", "essential"],
     ["SPR", ".spr"],
     ["ACT", ".act"],
-    ["Maps (GAT)", ".gat"],
-    ["Ground (GND)", ".gnd"],
-    ["World (RSW)", ".rsw"],
-    ["3D Models (RSM)", ".rsm"],
-    ["Item Icons", "유저인터페이스/item/"]
+    ["RSW", ".rsw"],
+    ["GND", ".gnd"],
+    ["GAT", ".gat"],
+    ["RSM/RSM2", "rsm"],
+    ["Textures", "textures"],
+    ["Item Icons", "유저인터페이스/item/"],
+    ["Data/Config", "data_cfg"]
+  ];
+  for (const [label, preset] of presets) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    if (preset === activePreset) b.classList.add("active");
+    b.addEventListener("click", () => {
+      activePreset = preset;
+      presetButtons.forEach(btn => btn.classList.toggle("active", btn === b));
+      if (preset.startsWith(".") || preset.includes("/")) {
+        search.value = preset;
+      } else if (search.value && presets.some(([, p]) => p === search.value)) {
+        search.value = "";
+      }
+      renderList();
+    });
+    presetButtons.push(b);
+    quick.append(b);
+  }
+
+  const statusFilters = document.createElement("div");
+  statusFilters.className = "grf-quick-filters grf-status-filters";
+  const statusButtons = new Map();
+  for (const [key, label] of [
+    ["missing", "เฉพาะที่ขาด"],
+    ["changed", "เปลี่ยนแปลง"],
+    ["existing", "มีแล้ว"],
+    ["all", "ทั้งหมด"]
   ]) {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
+    if (key === activeStatus) b.classList.add("active");
     b.addEventListener("click", () => {
-      search.value = q;
+      activeStatus = key;
+      for (const [k, btn] of statusButtons) btn.classList.toggle("active", k === activeStatus);
       renderList();
     });
-    quick.append(b);
+    statusButtons.set(key, b);
+    statusFilters.append(b);
   }
+
+  const batchControls = document.createElement("div");
+  batchControls.className = "grf-batch-controls";
+
+  const extSelect = document.createElement("select");
+  extSelect.className = "grf-ext-select";
+  extSelect.setAttribute("aria-label", "เลือกชนิดไฟล์สำหรับดาวน์โหลด ZIP");
+
+  const includeChangedLabel = document.createElement("label");
+  includeChangedLabel.className = "grf-checkbox-label";
+  const includeChangedCheck = document.createElement("input");
+  includeChangedCheck.type = "checkbox";
+  includeChangedCheck.checked = false;
+  includeChangedLabel.append(includeChangedCheck, document.createTextNode("รวมไฟล์ที่เปลี่ยนแปลงใน ZIP"));
 
   const batchButton = document.createElement("button");
   batchButton.type = "button";
@@ -288,74 +525,171 @@ export function renderGrfInspector(container, vfs) {
   batchButton.textContent = "กำลังตรวจสอบคลังไฟล์...";
   batchButton.disabled = true;
 
+  const directSyncButton = document.createElement("button");
+  directSyncButton.type = "button";
+  directSyncButton.className = "btn-secondary";
+  directSyncButton.hidden = true;
+  directSyncButton.textContent = "นำเข้าชุดนี้ขึ้น Supabase ทันที (Resumable)";
+
+  const resetSessionButton = document.createElement("button");
+  resetSessionButton.type = "button";
+  resetSessionButton.className = "btn-secondary small";
+  resetSessionButton.hidden = sessionDownloadState.downloadedPaths.size === 0;
+  resetSessionButton.textContent = "ล้างประวัติชุดที่โหลดในรอบนี้";
+
+  const progressWrap = document.createElement("div");
+  progressWrap.className = "progress-wrap";
+  progressWrap.hidden = true;
+  const progressBar = document.createElement("div");
+  progressBar.className = "progress-bar";
+  const progressFill = document.createElement("div");
+  progressFill.className = "progress-fill";
+  progressBar.append(progressFill);
+  const progressText = document.createElement("small");
+  progressWrap.append(progressBar, progressText);
+
+  batchControls.append(extSelect, includeChangedLabel, batchButton, directSyncButton, resetSessionButton);
+
   const inventoryStatus = document.createElement("p");
   inventoryStatus.className = "grf-summary";
-  inventoryStatus.textContent = "กำลังเทียบรายการใน GRF กับคลังถาวร...";
+  inventoryStatus.textContent = "กำลังเทียบรายการใน GRF กับ Supabase ro-assets และ ro_asset_manifest...";
   const list = document.createElement("div");
   list.className = "grf-entry-list";
 
-  let knownAssets = new Map();
   let inventoryReady = false;
-  let currentMissing = [];
-  const downloadedPaths = new Set();
-  const batchNumbers = new Map();
+  let classification = classifyGrfInventory(localData.entries, [], null);
+  let filteredItems = [];
+  let isGmUser = false;
 
-  const entryExtension = (entry) => {
-    const match = normalizeGrfPath(entry.name).match(/\.([^.\/]+)$/);
-    return (match?.[1] || "FILE").toUpperCase();
+  const matchesPresetAndQuery = item => {
+    const lower = item.normPath;
+    if (activePreset === "essential" && !item.essential) return false;
+    if (activePreset === "rsm" && !lower.endsWith(".rsm") && !lower.endsWith(".rsm2")) return false;
+    if (activePreset === "textures" && !TEXTURE_EXTS.has(item.ext.toLowerCase())) return false;
+    if (activePreset === "data_cfg" && !DATA_EXTS.has(item.ext.toLowerCase())) return false;
+
+    const q = search.value.trim().toLowerCase();
+    if (q && !lower.includes(q)) return false;
+    return true;
   };
 
-  const nextBatch = () => {
-    if (!currentMissing.length) return [];
-    const firstType = entryExtension(currentMissing[0].entry);
-    return currentMissing.filter(({ entry }) => entryExtension(entry) === firstType).slice(0, 30);
+  const refreshExtOptions = scopedItems => {
+    const counts = new Map();
+    const includeChanged = includeChangedCheck.checked;
+    for (const item of scopedItems) {
+      if (item.status !== "missing" && !(includeChanged && item.status === "changed")) continue;
+      if (sessionDownloadState.downloadedPaths.has(item.normPath)) continue;
+      counts.set(item.ext, (counts.get(item.ext) || 0) + 1);
+    }
+    const prev = extSelect.value;
+    extSelect.replaceChildren();
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = "อัตโนมัติ (ตามชนิดแรกที่ขาด)";
+    extSelect.append(autoOpt);
+
+    const priorityOrder = ["SPR", "ACT", "RSW", "GND", "GAT", "RSM", "RSM2", "BMP", "TGA", "PNG", "LUB", "TXT"];
+    const sorted = [...counts.entries()].sort((a, b) => {
+      const ia = priorityOrder.indexOf(a[0]);
+      const ib = priorityOrder.indexOf(b[0]);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return b[1] - a[1];
+    });
+
+    for (const [ext, count] of sorted) {
+      const opt = document.createElement("option");
+      opt.value = ext;
+      const batches = Math.ceil(count / MAX_ZIP_BATCH_FILES);
+      opt.textContent = `${ext} · ${count.toLocaleString()} ไฟล์ (${batches} ชุด)`;
+      extSelect.append(opt);
+    }
+    if (prev && counts.has(prev)) extSelect.value = prev;
+  };
+
+  const getNextBatch = () => {
+    const scoped = classification.items.filter(matchesPresetAndQuery);
+    return selectBatchEntries(scoped, {
+      extension: extSelect.value || null,
+      downloadedPaths: sessionDownloadState.downloadedPaths,
+      includeChanged: includeChangedCheck.checked,
+      maxFiles: MAX_ZIP_BATCH_FILES
+    });
   };
 
   const updateDownloadButton = () => {
-    const subset = nextBatch();
-    const type = subset.length ? entryExtension(subset[0].entry) : "";
-    const nextNumber = type ? (batchNumbers.get(type) || 0) + 1 : 0;
+    const scoped = classification.items.filter(matchesPresetAndQuery);
+    refreshExtOptions(scoped);
+    const { extension, items: subset } = getNextBatch();
+    const nextNumber = extension ? (sessionDownloadState.batchNumbers.get(extension) || 0) + 1 : 0;
+
     batchButton.disabled = !inventoryReady || subset.length === 0;
     batchButton.textContent = subset.length
-      ? `ดาวน์โหลด ${type}-${nextNumber}.zip (${subset.length} ไฟล์)`
-      : "ไม่มีไฟล์ที่ยังขาดในผลการค้นหานี้";
-    const allMatches = vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER);
-    inventoryStatus.textContent = inventoryReady
-      ? `ผลค้นหา ${allMatches.length.toLocaleString()} รายการ · ยังขาด ${currentMissing.length.toLocaleString()} · ดาวน์โหลดแล้วในรอบนี้ ${downloadedPaths.size.toLocaleString()} · ข้ามไฟล์ซ้ำตาม Path`
-      : "กำลังตรวจสอบคลังถาวร...";
+      ? `ดาวน์โหลด ${extension}-${nextNumber}.zip (${subset.length} ไฟล์)`
+      : "ไม่มีไฟล์ที่ยังขาดในตัวกรองนี้";
+
+    directSyncButton.hidden = !isGmUser;
+    directSyncButton.disabled = !inventoryReady || subset.length === 0;
+    resetSessionButton.hidden = sessionDownloadState.downloadedPaths.size === 0;
+
+    let fMissing = 0,
+      fChanged = 0,
+      fExisting = 0;
+    for (const item of scoped) {
+      if (item.status === "missing") fMissing++;
+      else if (item.status === "changed") fChanged++;
+      else fExisting++;
+    }
+    statusButtons.get("missing").textContent = `ขาด (${fMissing.toLocaleString()})`;
+    statusButtons.get("changed").textContent = `เปลี่ยนแปลง (${fChanged.toLocaleString()})`;
+    statusButtons.get("existing").textContent = `มีแล้ว (${fExisting.toLocaleString()})`;
+    statusButtons.get("all").textContent = `ทั้งหมด (${scoped.length.toLocaleString()})`;
   };
 
   const renderList = () => {
-    const q = search.value.trim();
-    const matches = vfs.findEntries(q, Number.MAX_SAFE_INTEGER);
-    const uniquePaths = new Set();
-    currentMissing = matches.filter(({ entry }) => {
-      const path = normalizeGrfPath(entry.name).toLowerCase();
-      if (uniquePaths.has(path) || downloadedPaths.has(path)) return false;
-      uniquePaths.add(path);
-      const storedSize = knownAssets.get(path);
-      return storedSize === undefined || storedSize !== Number(entry.realSize);
+    const scoped = classification.items.filter(matchesPresetAndQuery);
+    filteredItems = scoped.filter(item => {
+      if (activeStatus !== "all" && item.status !== activeStatus) return false;
+      if (activeStatus === "missing" && sessionDownloadState.downloadedPaths.has(item.normPath)) return false;
+      return true;
     });
+
+    cardTotal.val.textContent = classification.totalUnique.toLocaleString();
+    cardExisting.val.textContent = classification.existingCount.toLocaleString();
+    cardMissing.val.textContent = classification.missingCount.toLocaleString();
+    cardChanged.val.textContent = classification.changedCount.toLocaleString();
+
     list.replaceChildren();
     updateDownloadButton();
+
     if (!inventoryReady) {
-      list.textContent = "กำลังอ่านรายการคลังถาวร...";
+      list.textContent = "กำลังอ่านรายการจาก Supabase ro_asset_manifest และ ro-assets...";
       return;
     }
-    if (!currentMissing.length) {
-      list.textContent = "ไม่พบไฟล์ที่ยังขาดในคลังสำหรับคำค้นนี้";
+    if (!filteredItems.length) {
+      list.textContent = "ไม่พบไฟล์ที่ตรงตามเงื่อนไขในตัวกรองนี้";
       return;
     }
 
-    for (const ref of currentMissing.slice(0, 80)) {
-      const { archive, entry } = ref;
+    for (const ref of filteredItems.slice(0, 80)) {
+      const { archive, entry, status, remoteSize } = ref;
       const item = document.createElement("div");
       item.className = "grf-entry";
 
+      const head = document.createElement("div");
+      head.className = "grf-entry-head";
       const title = document.createElement("span");
       title.textContent = `${entry.name} (${archive.file.name})`;
+
+      const badge = document.createElement("em");
+      badge.className = `grf-badge badge-${status}`;
+      badge.textContent = status === "existing" ? "มีแล้ว" : status === "changed" ? "เปลี่ยนแปลง" : "ขาด";
+      head.append(title, badge);
+
       const meta = document.createElement("small");
-      meta.textContent = `${entry.realSize.toLocaleString()} bytes · offset ${entry.dataOffset}`;
+      const changeNote = status === "changed" && remoteSize !== null ? ` · ในคลัง ${remoteSize.toLocaleString()} bytes` : "";
+      meta.textContent = `${entry.realSize.toLocaleString()} bytes${changeNote} · offset ${entry.dataOffset}`;
 
       const rowActions = document.createElement("div");
       rowActions.className = "grf-quick-filters";
@@ -368,7 +702,7 @@ export function renderGrfInspector(container, vfs) {
         dl.disabled = true;
         dl.textContent = "กำลังคลายบีบอัด...";
         try {
-          const data = await vfs.readEntry(archive, entry);
+          const data = await vfs.readEntry(archive, entry, { skipCache: true });
           downloadBlob(new Blob([data]), safeDownloadName(entry.name));
           dl.textContent = "บันทึกแล้ว";
         } catch (err) {
@@ -454,51 +788,121 @@ export function renderGrfInspector(container, vfs) {
         rowActions.append(pv);
       }
 
-      item.append(title, meta, rowActions, previewHost);
+      item.append(head, meta, rowActions, previewHost);
       list.append(item);
+    }
+
+    if (filteredItems.length > 80) {
+      const more = document.createElement("small");
+      more.className = "grf-summary";
+      more.textContent = `แสดง 80 รายการแรก จากทั้งหมด ${filteredItems.length.toLocaleString()} รายการ — ใช้ช่องค้นหาหรือดาวน์โหลดเป็นชุด ZIP ได้เลย`;
+      list.append(more);
+    }
+  };
+
+  const refreshSupabaseComparison = async () => {
+    inventoryReady = false;
+    updateDownloadButton();
+    try {
+      const [records, bucketInfo, userRes] = await Promise.all([
+        fetchRoAssetManifest(),
+        fetchRoBucketInventory(),
+        supabase ? supabase.auth.getUser().catch(() => ({ data: { user: null } })) : Promise.resolve({ data: { user: null } })
+      ]);
+      const userEmail = (userRes?.data?.user?.email || "").toLowerCase();
+      isGmUser = Boolean(userEmail && userEmail === GM_EMAIL);
+
+      classification = classifyGrfInventory(localData.entries, records, bucketInfo);
+      inventoryReady = true;
+
+      const bucketText = !supabase
+        ? "ยังไม่ได้ตั้งค่า Supabase Client (เทียบแบบออฟไลน์: แสดงไฟล์ทั้งหมดเป็นไฟล์ที่ขาด)"
+        : bucketInfo.complete
+          ? `ro_asset_manifest: ${records.length.toLocaleString()} รายการ · ro-assets bucket: ${bucketInfo.scannedCount.toLocaleString()} ไฟล์ (ตรวจครบ)`
+          : bucketInfo.reachable
+            ? `ro_asset_manifest: ${records.length.toLocaleString()} รายการ · ro-assets bucket: เชื่อมต่อแล้ว`
+            : `ro_asset_manifest: ${records.length.toLocaleString()} รายการ · ro-assets: ${bucketInfo.error || "ตรวจสอบจาก Manifest"}`;
+
+      inventoryStatus.textContent =
+        `${bucketText} · ดาวน์โหลดแล้วในรอบนี้ ${sessionDownloadState.downloadedPaths.size.toLocaleString()} ไฟล์ (ไม่ซ้ำภายใน ZIP และระหว่างชุด)`;
+      renderList();
+    } catch (error) {
+      inventoryStatus.textContent = "อ่านคลังถาวรไม่ได้: " + error.message + " · กรุณาเข้าสู่ระบบก่อนตรวจไฟล์ซ้ำ";
+      batchButton.textContent = "ตรวจคลังถาวรไม่สำเร็จ";
     }
   };
 
   batchButton.addEventListener("click", async () => {
-    const subset = nextBatch();
-    if (!subset.length) return;
-    const batchType = entryExtension(subset[0].entry);
+    const { extension: batchType, items: subset } = getNextBatch();
+    if (!subset.length || !batchType) return;
     batchButton.disabled = true;
+    progressWrap.hidden = false;
+    progressFill.style.width = "0%";
     try {
       const files = [];
       const pathsInZip = new Set();
       for (let i = 0; i < subset.length; i++) {
+        const pct = Math.round(((i + 1) / subset.length) * 100);
+        progressFill.style.width = `${pct}%`;
+        progressText.textContent = `กำลังอ่านแบบ Blob.slice() สำหรับ ${batchType} (${i + 1}/${subset.length}): ${subset[i].entry.name}`;
         batchButton.textContent = `กำลังดึง ${batchType} ${i + 1}/${subset.length}...`;
-        const { archive, entry } = subset[i];
-        const path = normalizeGrfPath(entry.name).toLowerCase();
-        if (pathsInZip.has(path)) continue;
-        pathsInZip.add(path);
-        files.push({ name: entry.name, data: await vfs.readEntry(archive, entry) });
+
+        const { archive, entry, normPath } = subset[i];
+        if (pathsInZip.has(normPath) || sessionDownloadState.downloadedPaths.has(normPath)) continue;
+        pathsInZip.add(normPath);
+        files.push({ name: entry.name, data: await vfs.readEntry(archive, entry, { skipCache: true }) });
       }
       if (!files.length) throw new Error("ชุดนี้ไม่มีไฟล์ใหม่ที่ไม่ซ้ำ");
-      const nextNumber = (batchNumbers.get(batchType) || 0) + 1;
-      downloadBlob(makeStoredZip(files), `${batchType}-${nextNumber}.zip`);
-      for (const file of files) downloadedPaths.add(normalizeGrfPath(file.name).toLowerCase());
-      batchNumbers.set(batchType, nextNumber);
+      const nextNumber = (sessionDownloadState.batchNumbers.get(batchType) || 0) + 1;
+      const zipName = `${batchType}-${nextNumber}.zip`;
+      const zipBlob = makeStoredZip(files);
+      files.length = 0; // Release extracted buffers promptly for low-RAM devices
+      downloadBlob(zipBlob, zipName);
+      for (const normPath of pathsInZip) sessionDownloadState.downloadedPaths.add(normPath);
+      sessionDownloadState.batchNumbers.set(batchType, nextNumber);
+      progressText.textContent = `สร้าง ${zipName} สำเร็จ (${pathsInZip.size} ไฟล์ไม่ซ้ำ)`;
       renderList();
     } catch (err) {
+      progressText.textContent = "ผิดพลาด: " + err.message;
       batchButton.textContent = "ผิดพลาด: " + err.message;
     } finally {
       updateDownloadButton();
     }
   });
 
-  search.addEventListener("input", renderList);
-  container.append(summary, search, quick, inventoryStatus, batchButton, list);
-  (async () => {
+  directSyncButton.addEventListener("click", async () => {
+    const { extension: batchType, items: subset } = getNextBatch();
+    if (!subset.length) return;
+    directSyncButton.disabled = true;
+    batchButton.disabled = true;
+    progressWrap.hidden = false;
+    progressFill.style.width = "0%";
     try {
-      const records = await fetchRoAssetManifest();
-      knownAssets = new Map(records.map(row => [normalizeGrfPath(row.path).toLowerCase(), Number(row.size_bytes)]));
-      inventoryReady = true;
-      renderList();
-    } catch (error) {
-      inventoryStatus.textContent = "อ่านคลังถาวรไม่ได้: " + error.message + " · กรุณาเข้าสู่ระบบก่อนตรวจไฟล์ซ้ำ";
-      batchButton.textContent = "ตรวจคลังถาวรไม่สำเร็จ";
+      const res = await importGrfEntriesToLibrary(subset, vfs, info => {
+        const pct = info.total ? Math.round((info.done / info.total) * 100) : 0;
+        progressFill.style.width = `${pct}%`;
+        const stage = info.stage === "uploading" ? "อัปโหลดเข้า ro-assets" : info.stage === "manifest" ? "บันทึก ro_asset_manifest" : "อ่าน GRF";
+        progressText.textContent = `${stage} · ${info.done}/${info.total} · ${info.path}`;
+      });
+      progressText.textContent = `นำเข้า ${batchType} สำเร็จ ${res.count} ไฟล์ (ข้ามซ้ำ ${res.skipped} ไฟล์) · บันทึก Manifest ทันที`;
+      await refreshSupabaseComparison();
+    } catch (err) {
+      progressText.textContent = "นำเข้าไม่ครบ (สามารถกดทำต่อได้แบบ Resumable): " + err.message;
+    } finally {
+      directSyncButton.disabled = false;
+      updateDownloadButton();
     }
-  })();
+  });
+
+  resetSessionButton.addEventListener("click", () => {
+    resetInspectorDownloadSession();
+    renderList();
+  });
+
+  search.addEventListener("input", renderList);
+  extSelect.addEventListener("change", updateDownloadButton);
+  includeChangedCheck.addEventListener("change", renderList);
+
+  container.append(summary, statsGrid, search, quick, statusFilters, batchControls, progressWrap, inventoryStatus, list);
+  refreshSupabaseComparison();
 }

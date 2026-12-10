@@ -1,16 +1,18 @@
 import { supabase } from "./supabase.js";
 
 export const RO_ASSET_BUCKET = "ro-assets";
-const GM_EMAIL = "ffsmilepay53@gmail.com";
+export const GM_EMAIL = "ffsmilepay53@gmail.com";
 const MAX_OBJECT_BYTES = 50 * 1024 * 1024;
+const MANIFEST_PAGE_SIZE = 1000;
 
-function safePath(value) {
+export function safePath(value) {
   const path = String(value || "").replace(/\\/g, "/").replace(/^\/+/, "");
   const parts = path.split("/").filter(part => part && part !== "." && part !== "..");
   if (!parts.length || parts.some(part => /[\u0000-\u001f]/.test(part))) throw new Error("พบ path ที่ไม่ปลอดภัย");
   return parts.join("/");
 }
-function categoryFor(path) {
+
+export function categoryFor(path) {
   const ext = path.split(".").pop().toLowerCase();
   if (["spr", "act"].includes(ext)) return "SPR_ACT";
   if (["rsw", "gnd", "gat"].includes(ext)) return "MAP";
@@ -20,10 +22,10 @@ function categoryFor(path) {
   return "OTHER";
 }
 
-function storageKeyForPath(path) {
+export function storageKeyForPath(path) {
   // Supabase Storage object keys are kept ASCII-safe. Preserve the original
   // archive path in the manifest, but encode any non-ASCII/unsafe segment
-  // deterministically so Korean and other localized filenames can upload.
+  // deterministically so Thai, Korean, and Unicode filenames can upload.
   const encoder = new TextEncoder();
   const segments = path.split("/").map(segment => {
     if (/^[A-Za-z0-9._-]+$/.test(segment)) return segment;
@@ -32,6 +34,7 @@ function storageKeyForPath(path) {
   });
   return "assets/" + segments.join("/");
 }
+
 const REQUEST_TIMEOUT_MS = 45000;
 const MAX_REQUEST_ATTEMPTS = 2;
 
@@ -62,20 +65,43 @@ async function retryRequest(run, label) {
   throw lastError;
 }
 
-async function unzipEntries(file) {
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+const eucKrDecoder = (() => {
+  try {
+    return new TextDecoder("euc-kr");
+  } catch {
+    return new TextDecoder("utf-8");
+  }
+})();
+
+function decodeZipEntryName(bytes, flags) {
+  if (flags & 0x0800) {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  try {
+    return utf8Decoder.decode(bytes);
+  } catch {
+    return eucKrDecoder.decode(bytes);
+  }
+}
+
+export async function unzipEntries(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
   }
   if (eocd < 0) throw new Error(file.name + ": ไม่พบ ZIP Central Directory");
   const count = view.getUint16(eocd + 10, true);
   let cursor = view.getUint32(eocd + 16, true);
-  const decoder = new TextDecoder();
   const entries = [];
   for (let i = 0; i < count; i++) {
     if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) throw new Error(file.name + ": ZIP index เสียหาย");
+    const flags = view.getUint16(cursor + 8, true);
     const method = view.getUint16(cursor + 10, true);
     const packedSize = view.getUint32(cursor + 20, true);
     const size = view.getUint32(cursor + 24, true);
@@ -83,7 +109,7 @@ async function unzipEntries(file) {
     const extraLen = view.getUint16(cursor + 30, true);
     const commentLen = view.getUint16(cursor + 32, true);
     const localOffset = view.getUint32(cursor + 42, true);
-    const name = safePath(decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen)));
+    const name = safePath(decodeZipEntryName(bytes.subarray(cursor + 46, cursor + 46 + nameLen), flags));
     cursor += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith("/")) continue;
     if (size > MAX_OBJECT_BYTES) throw new Error(name + ": ใหญ่เกินขีดจำกัด Storage 50 MB");
@@ -101,26 +127,149 @@ async function unzipEntries(file) {
   }
   return entries;
 }
-export async function importRoAssetZips(files, onProgress = () => {}) {
-  if (!supabase) throw new Error("ยังไม่ได้ตั้งค่า Supabase");
-  const { data: { user }, error: userError } = await supabase.auth.getUser();
+
+/**
+ * Fetches ALL rows from ro_asset_manifest using range pagination so manifests > 1,000 rows are never truncated.
+ */
+export async function fetchRoAssetManifest(client = supabase) {
+  if (!client) return [];
+  const rows = [];
+  for (let from = 0; ; from += MANIFEST_PAGE_SIZE) {
+    const to = from + MANIFEST_PAGE_SIZE - 1;
+    const { data, error } = await client
+      .from("ro_asset_manifest")
+      .select("path,storage_path,file_name,extension,category,size_bytes")
+      .order("path")
+      .range(from, to);
+    if (error) throw error;
+    const batch = data || [];
+    rows.push(...batch);
+    if (batch.length < MANIFEST_PAGE_SIZE) break;
+  }
+  return rows;
+}
+
+/**
+ * Checks the Supabase Storage bucket `ro-assets` (bounded BFS listing) to verify bucket reachability
+ * and object existence without risking timeouts on huge buckets or failing when listing is restricted.
+ */
+export async function fetchRoBucketInventory(client = supabase, { maxFolders = 60 } = {}) {
+  const objectPaths = new Set();
+  if (!client?.storage) {
+    return { reachable: false, complete: false, objectPaths, scannedCount: 0, error: "Supabase ยังไม่พร้อมใช้งาน" };
+  }
+  try {
+    const queue = ["assets"];
+    let folderVisits = 0;
+    let complete = true;
+    while (queue.length > 0) {
+      if (folderVisits >= maxFolders) {
+        complete = false;
+        break;
+      }
+      const prefix = queue.shift();
+      folderVisits++;
+      let offset = 0;
+      while (true) {
+        const { data, error } = await client.storage.from(RO_ASSET_BUCKET).list(prefix, { limit: 1000, offset });
+        if (error) {
+          return { reachable: false, complete: false, objectPaths, scannedCount: objectPaths.size, error: error.message };
+        }
+        const items = data || [];
+        for (const item of items) {
+          if (!item?.name) continue;
+          const fullPath = prefix ? `${prefix}/${item.name}` : item.name;
+          // Supabase Storage list returns folder placeholders with id === null and metadata === null
+          if (item.id === null && !item.metadata) {
+            queue.push(fullPath);
+          } else {
+            objectPaths.add(fullPath);
+          }
+        }
+        if (items.length < 1000) break;
+        offset += items.length;
+      }
+    }
+    return { reachable: true, complete, objectPaths, scannedCount: objectPaths.size, error: null };
+  } catch (err) {
+    return { reachable: false, complete: false, objectPaths, scannedCount: objectPaths.size, error: err?.message || String(err) };
+  }
+}
+
+export async function uploadSingleRoAsset({
+  client = supabase,
+  path: rawPath,
+  data,
+  sourceBatch = "grf-direct",
+  known,
+  userId,
+  onStage = () => {}
+}) {
+  const path = safePath(rawPath);
+  const normalizedPath = path.toLowerCase();
+  const storagePath = storageKeyForPath(path);
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const size = bytes.byteLength;
+  if (size > MAX_OBJECT_BYTES) throw new Error(path + ": ใหญ่เกินขีดจำกัด Storage 50 MB");
+
+  const previous = known?.get(normalizedPath);
+  const previousSize = typeof previous === "number" ? previous : previous?.size_bytes;
+  if (previousSize !== undefined && Number(previousSize) === size) {
+    return { status: "skipped", path: normalizedPath, size };
+  }
+
+  const blob = new Blob([bytes], { type: "application/octet-stream" });
+  onStage("uploading", path);
+  await retryRequest(async () => {
+    const uploadResult = await client.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
+      contentType: "application/octet-stream",
+      upsert: true,
+      cacheControl: "31536000"
+    });
+    if (uploadResult?.error) throw new Error(path + ": อัปโหลด Storage ไม่สำเร็จ: " + uploadResult.error.message);
+    return uploadResult;
+  }, path + " (Storage upload)");
+
+  const fileName = path.split("/").pop();
+  const ext = fileName.includes(".") ? fileName.split(".").pop().toLowerCase() : "";
+  const row = {
+    path: normalizedPath,
+    storage_path: storagePath,
+    file_name: fileName,
+    extension: ext,
+    category: categoryFor(path),
+    size_bytes: size,
+    source_batch: sourceBatch,
+    uploaded_by: userId
+  };
+
+  onStage("manifest", path);
+  await retryRequest(async () => {
+    const manifestResult = await client.from("ro_asset_manifest").upsert([row], { onConflict: "path" });
+    if (manifestResult?.error) throw new Error(path + ": อัปโหลดแล้วแต่บันทึก Manifest ไม่สำเร็จ: " + manifestResult.error.message);
+    return manifestResult;
+  }, path + " (Manifest save)");
+
+  known?.set(normalizedPath, size);
+  return { status: "imported", path: normalizedPath, size, row };
+}
+
+export async function importRoAssetZips(files, onProgress = () => {}, client = supabase) {
+  if (!client) throw new Error("ยังไม่ได้ตั้งค่า Supabase");
+  const { data: { user }, error: userError } = await client.auth.getUser();
   if (userError || !user) throw new Error("กรุณาเข้าสู่ระบบก่อนนำเข้า Asset");
   if ((user.email || "").toLowerCase() !== GM_EMAIL) throw new Error("สิทธิ์นำเข้าคลังถาวรเปิดให้ GM เท่านั้น");
   if (!files?.length) throw new Error("กรุณาเลือก ZIP อย่างน้อย 1 ไฟล์");
 
-  // Load the manifest once. Existing files with matching sizes are skipped,
-  // so retrying the same ZIPs resumes instead of uploading everything again.
-  const { data: existingRows, error: listError } = await supabase
-    .from("ro_asset_manifest").select("path,size_bytes");
-  if (listError) throw new Error("อ่าน Manifest ไม่สำเร็จ: " + listError.message);
-  const known = new Map((existingRows || []).map(row => [row.path, Number(row.size_bytes)]));
+  const existingRows = await fetchRoAssetManifest(client);
+  const known = new Map(existingRows.map(row => [row.path.toLowerCase(), Number(row.size_bytes)]));
   let done = 0;
   let total = 0;
   let imported = 0;
   let skipped = 0;
   let bytes = 0;
 
-  // Process one ZIP at a time to avoid keeping all six extracted batches in RAM.
+  // Process one ZIP at a time to avoid keeping all extracted batches in RAM.
   for (const file of files) {
     if (!/\.zip$/i.test(file.name)) throw new Error(file.name + ": กรุณาเลือก ZIP เท่านั้น");
     const entries = await unzipEntries(file);
@@ -128,60 +277,91 @@ export async function importRoAssetZips(files, onProgress = () => {}) {
     onProgress({ done, total, path: file.name });
 
     for (const item of entries) {
-      const path = safePath(item.path);
-      const normalizedPath = path.toLowerCase();
-      const storagePath = storageKeyForPath(path);
-      const size = item.data.byteLength;
-      const previousSize = known.get(normalizedPath);
-
-      if (previousSize !== undefined && previousSize === size) {
-        skipped++;
-        done++;
-        onProgress({ done, total, path, skipped });
-        continue;
+      const res = await uploadSingleRoAsset({
+        client,
+        path: item.path,
+        data: item.data,
+        sourceBatch: file.name,
+        known,
+        userId: user.id,
+        onStage: (stage, path) => onProgress({ done, total, path, stage, skipped, imported })
+      });
+      if (res.status === "skipped") skipped++;
+      else {
+        imported++;
+        bytes += res.size;
       }
-
-      const blob = new Blob([item.data], { type: "application/octet-stream" });
-      onProgress({ done, total, path, stage: "uploading", skipped, imported });
-      const uploadResult = await retryRequest(
-        () => supabase.storage.from(RO_ASSET_BUCKET).upload(storagePath, blob, {
-          contentType: "application/octet-stream", upsert: true, cacheControl: "31536000"
-        }),
-        path + " (Storage upload)"
-      );
-      if (uploadResult.error) throw new Error(path + ": อัปโหลด Storage ไม่สำเร็จ: " + uploadResult.error.message);
-
-      // Persist each successful file immediately. A later failure cannot hide
-      // earlier uploads from the game's VFS manifest.
-      const row = {
-        path: normalizedPath, storage_path: storagePath, file_name: path.split("/").pop(),
-        extension: path.split(".").pop().toLowerCase(), category: categoryFor(path),
-        size_bytes: size, source_batch: file.name, uploaded_by: user.id
-      };
-      onProgress({ done, total, path, stage: "manifest", skipped, imported });
-      const manifestResult = await retryRequest(
-        () => supabase.from("ro_asset_manifest").upsert([row], { onConflict: "path" }),
-        path + " (Manifest save)"
-      );
-      if (manifestResult.error) throw new Error(path + ": อัปโหลดแล้วแต่บันทึก Manifest ไม่สำเร็จ: " + manifestResult.error.message);
-
-      known.set(normalizedPath, size);
-      imported++;
-      bytes += size;
       done++;
-      onProgress({ done, total, path, imported, skipped });
+      onProgress({ done, total, path: item.path, imported, skipped });
     }
   }
   return { count: imported, skipped, bytes };
 }
-export async function fetchRoAssetManifest() {
-  if (!supabase) return [];
-  const { data, error } = await supabase.from("ro_asset_manifest").select("path,storage_path,file_name,extension,category,size_bytes").order("path");
-  if (error) throw error;
-  return data || [];
+
+/**
+ * Resumably imports selected GRF entries directly into Supabase Storage + ro_asset_manifest
+ * using Blob.slice() one file at a time (never deletes existing assets).
+ */
+export async function importGrfEntriesToLibrary(refs, vfs, onProgress = () => {}, client = supabase) {
+  if (!client) throw new Error("ยังไม่ได้ตั้งค่า Supabase");
+  const { data: { user }, error: userError } = await client.auth.getUser();
+  if (userError || !user) throw new Error("กรุณาเข้าสู่ระบบก่อนนำเข้า Asset");
+  if ((user.email || "").toLowerCase() !== GM_EMAIL) throw new Error("สิทธิ์นำเข้าคลังถาวรเปิดให้ GM เท่านั้น");
+  if (!refs?.length) throw new Error("ไม่มีไฟล์ที่ต้องนำเข้า");
+
+  const existingRows = await fetchRoAssetManifest(client);
+  const known = new Map(existingRows.map(row => [row.path.toLowerCase(), Number(row.size_bytes)]));
+  const seen = new Set();
+  const total = refs.length;
+  let done = 0;
+  let imported = 0;
+  let skipped = 0;
+  let bytes = 0;
+
+  for (const { archive, entry } of refs) {
+    const clean = safePath(entry.name);
+    const norm = clean.toLowerCase();
+    if (seen.has(norm)) {
+      skipped++;
+      done++;
+      onProgress({ done, total, path: clean, skipped, imported });
+      continue;
+    }
+    seen.add(norm);
+
+    const prevSize = known.get(norm);
+    if (prevSize !== undefined && prevSize === Number(entry.realSize)) {
+      skipped++;
+      done++;
+      onProgress({ done, total, path: clean, skipped, imported });
+      continue;
+    }
+
+    onProgress({ done, total, path: clean, stage: "extracting", skipped, imported });
+    const data = await vfs.readEntry(archive, entry, { skipCache: true });
+    const res = await uploadSingleRoAsset({
+      client,
+      path: clean,
+      data,
+      sourceBatch: archive.file?.name || "grf-direct",
+      known,
+      userId: user.id,
+      onStage: (stage, path) => onProgress({ done, total, path, stage, skipped, imported })
+    });
+    if (res.status === "skipped") skipped++;
+    else {
+      imported++;
+      bytes += res.size;
+    }
+    done++;
+    onProgress({ done, total, path: clean, imported, skipped });
+  }
+  return { count: imported, skipped, bytes };
 }
-export async function downloadRoAsset(storagePath) {
-  const { data, error } = await supabase.storage.from(RO_ASSET_BUCKET).download(storagePath);
+
+export async function downloadRoAsset(storagePath, client = supabase) {
+  if (!client) throw new Error("ยังไม่ได้ตั้งค่า Supabase");
+  const { data, error } = await client.storage.from(RO_ASSET_BUCKET).download(storagePath);
   if (error) throw error;
   return data.arrayBuffer();
 }

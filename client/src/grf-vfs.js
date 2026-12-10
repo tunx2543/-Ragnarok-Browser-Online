@@ -25,6 +25,14 @@ export class GrfVirtualFileSystem {
     return this.archives.length > 0;
   }
 
+  get localArchives() {
+    return this.archives.filter(a => a.kind !== "remote");
+  }
+
+  get hasLocalGrf() {
+    return this.localArchives.length > 0;
+  }
+
   get totalEntries() {
     return this.pathMap.size;
   }
@@ -98,8 +106,46 @@ export class GrfVirtualFileSystem {
     }
     this.archives = this.archives.filter(item => item.key !== archive.key);
     this.archives.unshift(archive);
-    this._indexArchive(archive);
+    this._rebuildIndex();
     return archive.entries.length;
+  }
+
+  _rebuildIndex() {
+    this.pathMap.clear();
+    this.shortPathMap.clear();
+    // Index remote archive first, then official_data.grf, then data.grf so local GRFs always win.
+    for (const archive of this.archives) {
+      this._indexArchive(archive);
+    }
+  }
+
+  /**
+   * Returns deduplicated entries strictly from mounted local GRF/GPF files (not the remote Supabase library),
+   * along with raw entry statistics.
+   */
+  getLocalEntries() {
+    const unique = new Map();
+    let rawFileCount = 0;
+    let directoryCount = 0;
+    for (const archive of this.localArchives) {
+      for (const entry of archive.entries) {
+        if (!(entry.flags & 0x01)) {
+          directoryCount++;
+          continue;
+        }
+        rawFileCount++;
+        const norm = normalizeGrfPath(entry.name);
+        if (!norm) continue;
+        unique.set(norm, { archive, entry });
+      }
+    }
+    return {
+      entries: [...unique.values()],
+      uniqueMap: unique,
+      rawFileCount,
+      directoryCount,
+      uniqueCount: unique.size
+    };
   }
 
   _indexArchive(archive) {
@@ -176,18 +222,22 @@ export class GrfVirtualFileSystem {
     return this.readEntry(hit.archive, hit.entry);
   }
 
-  async readEntry(archive, entry) {
+  async readEntry(archive, entry, { skipCache = false } = {}) {
     const cacheId = `${archive.key}::${entry.name.toLowerCase()}`;
     if (this.inFlight.has(cacheId)) return this.inFlight.get(cacheId);
 
     const task = (async () => {
       try {
-        const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
-        if (cached) return cached;
+        if (!skipCache) {
+          const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
+          if (cached) return cached;
+        }
         const data = archive.kind === "remote"
           ? await downloadRoAsset(entry.storagePath)
           : await extractGrfEntry(archive.file, entry);
-        putCachedAsset(archive.key, entry.name, data).catch(() => {});
+        if (!skipCache) {
+          putCachedAsset(archive.key, entry.name, data).catch(() => {});
+        }
         return data;
       } finally {
         this.inFlight.delete(cacheId);

@@ -31,6 +31,7 @@ html, body {
   flex-direction: column;
   gap: 18px;
   padding-bottom: 24px;
+  overflow-x: hidden;
 }
 
 .topbar {
@@ -382,16 +383,37 @@ button:disabled {
 .grf-result small { font-size: 11px; color: #a5adbb; }
 .grf-cache-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid #ffffff14; border-radius: 6px; background: #101520; }
 .grf-cache-tools span { color: #9eacbf; font-size: 11px; flex: 1 1 200px; }
+.grf-summary { margin: 0; font-size: 12px; color: #b7c0d1; line-height: 1.5; }
+.grf-stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.grf-stat-card { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid #ffffff1a; border-radius: 7px; background: #101622; }
+.grf-stat-card strong { font-size: 18px; color: #f4e2b8; line-height: 1.2; }
+.grf-stat-card small { font-size: 11px; color: #96a2b5; }
+.grf-stat-card[data-kind="existing"] { border-left: 3px solid #6ec27f; }
+.grf-stat-card[data-kind="existing"] strong { color: #9ee0aa; }
+.grf-stat-card[data-kind="missing"] { border-left: 3px solid #e39b4f; }
+.grf-stat-card[data-kind="missing"] strong { color: #f6bd78; }
+.grf-stat-card[data-kind="changed"] { border-left: 3px solid #d96b6b; }
+.grf-stat-card[data-kind="changed"] strong { color: #f59c9c; }
 .grf-search { width: 100%; padding: 10px 12px; border: 1px solid #ffffff26; border-radius: 6px; background: #0d121b; color: #fff; font: inherit; }
 .grf-quick-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .grf-quick-filters button, .grf-download { padding: 6px 10px; border: 1px solid #88734f; border-radius: 5px; background: #202a39; color: #e8d5a9; font-size: 11px; cursor: pointer; }
+.grf-quick-filters button.active { background: #d9b66b; color: #191714; border-color: #d9b66b; font-weight: 700; }
+.grf-batch-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border: 1px solid #ffffff16; border-radius: 7px; background: #101520; }
+.grf-ext-select { padding: 8px 10px; border: 1px solid #ffffff24; border-radius: 6px; background: #0d121b; color: #f4f0e8; font: inherit; font-size: 12px; min-width: 190px; }
+.grf-checkbox-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #cbd2df; cursor: pointer; }
 .grf-batch-button { padding: 10px 13px; border: 1px solid #d9b66b; border-radius: 6px; background: #d9b66b; color: #191714; font-weight: 700; font-size: 12px; cursor: pointer; }
 .grf-entry-list { display: grid; gap: 6px; max-height: 440px; overflow: auto; }
 .grf-entry { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid #ffffff14; border-radius: 5px; background: #0e1420; }
+.grf-entry-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .grf-entry span { font-size: 12px; color: #e7dfce; overflow-wrap: anywhere; }
+.grf-badge { flex: 0 0 auto; font-style: normal; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px; border: 1px solid transparent; }
+.grf-badge.badge-missing { background: #2c1e10; color: #f6bd78; border-color: #a86c32; }
+.grf-badge.badge-changed { background: #2d1418; color: #f59c9c; border-color: #9e474f; }
+.grf-badge.badge-existing { background: #13281a; color: #9ee0aa; border-color: #3f7d4f; }
 .grf-entry small { font-size: 10px; color: #8e9aac; }
 .grf-spr-preview, .grf-map-preview { display: grid; gap: 8px; margin-top: 6px; padding: 8px; border: 1px solid #ffffff18; border-radius: 6px; background: #0b1019; }
 .grf-spr-preview canvas, .grf-map-preview canvas { max-width: 100%; height: auto; image-rendering: pixelated; }
+#grf-inspector-host { display: grid; gap: 10px; }
 
 /* Full-Viewport 3D Game Stage & HUD */
 .game-view {
@@ -1151,6 +1173,22 @@ button:disabled {
   }
   .char-create-grid {
     grid-template-columns: 1fr;
+  }
+  .grf-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grf-batch-controls {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .grf-ext-select, .grf-batch-button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .grf-quick-filters button, .grf-download, .grf-batch-button, .grf-ext-select, .tab-btn {
+    min-height: 40px;
   }
 }
 

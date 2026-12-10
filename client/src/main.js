@@ -7,7 +7,7 @@ import { RoWebSocketClient } from "./ws-client.js";
 import { RoGameHud } from "./game-hud.js";
 import { renderGrfInspector } from "./grf-inspector.js";
 import { sprSpriteCanvas } from "./ro-sprite-assets.js";
-import { importRoAssetZips, fetchRoAssetManifest } from "./ro-asset-library.js";
+import { GM_EMAIL, importRoAssetZips, fetchRoAssetManifest } from "./ro-asset-library.js";
 import {
   clearAssetCache,
   getAssetCacheStats,
@@ -67,8 +67,8 @@ app.innerHTML = `
             <strong style="color:#e6c687">คลัง Asset ถาวร (Supabase)</strong>
             <span id="ro-library-status" role="status">เข้าสู่ระบบเพื่อโหลดคลัง Asset ถาวร</span>
             <label class="archive-picker" id="ro-library-picker" for="ro-library-zips" hidden>
-              <strong>＋ เลือก ZIP Asset ทั้ง 6 ชุดจาก Downloads</strong>
-              <small>นำเข้า SPR / ACT / MAP / RSM / Texture และไฟล์ข้อมูล · อัปโหลดแยกไฟล์ ไม่ส่ง GRF ต้นฉบับ</small>
+              <strong>＋ เลือก ZIP Asset (เช่น SPR-1.zip, ACT-1.zip)</strong>
+              <small>นำเข้า SPR / ACT / MAP / RSM / Texture และไฟล์ข้อมูล · อัปโหลดแยกไฟล์ ไม่ส่ง GRF ต้นฉบับ (Resumable)</small>
               <input id="ro-library-zips" type="file" accept=".zip,application/zip" multiple />
             </label>
             <div class="progress-wrap" id="ro-library-progress-wrap" hidden>
@@ -225,6 +225,12 @@ function setAuthMessage(text, isError = false) {
   authMsgEl.dataset.error = isError ? "true" : "false";
 }
 
+function openInspectorView() {
+  renderGrfInspector(document.querySelector("#grf-inspector-host"), vfs, {
+    onPickGrf: () => document.querySelector("#grf-files").click()
+  });
+}
+
 // Workspace Tabs
 document.querySelectorAll(".top-tabs .tab-btn").forEach(btn => {
   btn.addEventListener("click", () => {
@@ -234,7 +240,7 @@ document.querySelectorAll(".top-tabs .tab-btn").forEach(btn => {
       p.hidden = p.dataset.pane !== target;
     });
     if (target === "inspector") {
-      renderGrfInspector(document.querySelector("#grf-inspector-host"), vfs);
+      openInspectorView();
     } else if (target === "backend") {
       refreshBackendStatus();
     }
@@ -285,6 +291,12 @@ requestPersistentStorage().finally(refreshCacheStatus);
 // Persistent shared Ragnarok asset library (Supabase Storage).
 async function loadPersistentAssetLibrary() {
   const status = document.querySelector("#ro-library-status");
+  if (!supabase) {
+    status.textContent = "ยังไม่ได้ตั้งค่า Supabase Client — ใช้งานไฟล์ GRF จากเครื่องโดยตรง";
+    document.querySelector("#ro-library-picker").hidden = true;
+    document.querySelector("#ro-library-import").hidden = true;
+    return;
+  }
   try {
     const records = await fetchRoAssetManifest();
     const count = vfs.mountAssetLibrary(records);
@@ -292,10 +304,13 @@ async function loadPersistentAssetLibrary() {
       ? `คลังถาวรพร้อมใช้ ${count.toLocaleString()} ไฟล์ · โหลดจาก Supabase อัตโนมัติ`
       : "ยังไม่มี Asset ในคลังถาวร — GM สามารถนำเข้า ZIP ได้";
     const { data: { user } } = await supabase.auth.getUser();
-    const isGm = (user?.email || "").toLowerCase() === "ffsmilepay53@gmail.com";
+    const isGm = (user?.email || "").toLowerCase() === GM_EMAIL;
     document.querySelector("#ro-library-picker").hidden = !isGm;
     document.querySelector("#ro-library-import").hidden = !isGm;
     updateCharPreview();
+    if (vfs.hasLocalGrf && !document.querySelector('[data-pane="inspector"]').hidden) {
+      openInspectorView();
+    }
   } catch (error) {
     status.textContent = "โหลดคลังถาวรไม่สำเร็จ: " + error.message;
   }
@@ -308,7 +323,7 @@ document.querySelector("#ro-library-import").addEventListener("click", async () 
   const wrap = document.querySelector("#ro-library-progress-wrap");
   const fill = document.querySelector("#ro-library-progress-fill");
   const progress = document.querySelector("#ro-library-progress-text");
-  if (!files.length) { status.textContent = "กรุณาเลือก ZIP ทั้ง 6 ชุดก่อน"; return; }
+  if (!files.length) { status.textContent = "กรุณาเลือกไฟล์ ZIP อย่างน้อย 1 ไฟล์ก่อน"; return; }
   const button = document.querySelector("#ro-library-import");
   button.disabled = true;
   wrap.hidden = false;
@@ -316,18 +331,19 @@ document.querySelector("#ro-library-import").addEventListener("click", async () 
   status.textContent = "กำลังแตก ZIP และนำเข้าไฟล์ต้นฉบับ...";
   try {
     const result = await importRoAssetZips(files, info => {
-      const pct = Math.round(info.done / info.total * 100);
+      const pct = info.total ? Math.round(info.done / info.total * 100) : 0;
       fill.style.width = pct + "%";
       const stageLabel = info.stage === "uploading" ? "กำลังส่งไฟล์ขึ้น Storage" : info.stage === "manifest" ? "กำลังบันทึกทะเบียน" : "ตรวจสอบไฟล์";
       progress.textContent = `${stageLabel} · ${info.done.toLocaleString()} / ${info.total.toLocaleString()} · ${info.path}`;
     });
     const records = await fetchRoAssetManifest();
     const count = vfs.mountAssetLibrary(records);
-    status.textContent = `นำเข้าสำเร็จ ${result.count.toLocaleString()} ไฟล์ (${(result.bytes / 1048576).toFixed(1)} MB) · คลังถาวรพร้อมใช้ ${count.toLocaleString()} ไฟล์`;
+    status.textContent = `นำเข้าสำเร็จ ${result.count.toLocaleString()} ไฟล์ (ข้ามซ้ำ ${result.skipped.toLocaleString()} · ${(result.bytes / 1048576).toFixed(1)} MB) · คลังถาวรพร้อมใช้ ${count.toLocaleString()} ไฟล์`;
     updateCharPreview();
+    if (vfs.hasLocalGrf) openInspectorView();
     input.value = "";
   } catch (error) {
-    status.textContent = "นำเข้าไม่ครบ: " + error.message + " · สามารถเลือก ZIP เดิมแล้วนำเข้าซ้ำได้";
+    status.textContent = "นำเข้าไม่ครบ: " + error.message + " · สามารถเลือก ZIP เดิมแล้วนำเข้าซ้ำได้ (Resumable)";
   } finally {
     button.disabled = false;
   }
@@ -353,7 +369,8 @@ document.querySelector("#grf-files").addEventListener("change", async event => {
       text.textContent = `${info.file} (${info.index}/${info.total}) · ${info.message || info.stage}`;
     });
     fill.style.width = "100%";
-    text.textContent = `โหลดสำเร็จ ${vfs.totalEntries.toLocaleString()} รายการ`;
+    const localStats = vfs.getLocalEntries();
+    text.textContent = `โหลดสำเร็จ ${localStats.uniqueCount.toLocaleString()} ไฟล์จาก GRF (รวม ${vfs.totalEntries.toLocaleString()} รายการใน VFS)`;
     list.replaceChildren();
     for (const m of mounted) {
       const card = document.createElement("div");
@@ -370,7 +387,7 @@ document.querySelector("#grf-files").addEventListener("change", async event => {
     updateCharPreview();
     renderCharacterList();
     // Refresh the inspector after GRF mounting so category filters never stay on the pre-mount empty state.
-    renderGrfInspector(document.querySelector("#grf-inspector-host"), vfs);
+    openInspectorView();
   } catch (err) {
     const card = document.createElement("div");
     card.className = "grf-result";
