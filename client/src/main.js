@@ -2,6 +2,11 @@ import "./style.css";
 import { supabase, supabaseReady } from "./supabase.js";
 import { decodeGat, decodeGnd, decodeRsw, decodeTga, renderGatPreview, renderGndPreview } from "./ro-map-assets.js";
 import { extractGrfEntry } from "./grf-reader.js";
+import {
+  makeArchiveCacheKey, getCachedArchiveIndex, putCachedArchiveIndex,
+  getCachedAsset, putCachedAsset, getAssetCacheStats, clearAssetCache,
+  requestPersistentStorage, getStorageEstimate
+} from "./grf-cache.js";
 
 const app = document.querySelector("#app");
 app.innerHTML = `
@@ -27,6 +32,10 @@ app.innerHTML = `
     <section class="asset-panel" id="asset-import">
       <div class="auth-copy"><p class="eyebrow">CLIENT DATA</p><h2>ตรวจสอบไฟล์ GRF</h2><p>เลือก data.grf และ official_data.grf จากเครื่องเพื่อค้นหาและดึงไฟล์ต้นฉบับเป็นรายไฟล์ในเบราว์เซอร์ ข้อมูล GRF จะไม่ถูกอัปโหลด</p></div>
       <label class="archive-picker" for="grf-files"><strong>＋ เลือกไฟล์ GRF</strong><small>รองรับเลือกหลายไฟล์พร้อมกัน · อ่านรายการและดึงไฟล์ที่เลือก</small><input id="grf-files" type="file" accept=".grf,.gpf" multiple /></label>
+      <div class="grf-cache-tools">
+        <span id="grf-cache-status" role="status">กำลังตรวจสอบพื้นที่ Cache...</span>
+        <button type="button" id="grf-cache-clear" class="grf-download">ล้าง Cache ที่บันทึกไว้</button>
+      </div>
       <div id="grf-results" class="grf-results" aria-live="polite">ยังไม่ได้เลือกไฟล์</div>
       <p class="asset-note">ไฟล์ต้นฉบับยังอยู่ในเครื่อง ระบบคลายบีบอัดเฉพาะไฟล์ที่กดดาวน์โหลด รองรับการถอดรหัส GRF แบบ legacy; รูปแบบเข้ารหัสเฉพาะไคลเอนต์และ LZMA ยังอาจไม่รองรับ</p>
     </section>
@@ -122,6 +131,63 @@ supabase?.auth.onAuthStateChange((_event, session) => {
 const grfInput = document.querySelector("#grf-files");
 const grfResults = document.querySelector("#grf-results");
 const selectedGrfFiles = new Map();
+const archiveKeys = new WeakMap();
+const cacheStatus = document.querySelector("#grf-cache-status");
+
+async function archiveCacheKey(file) {
+  if (!archiveKeys.has(file)) archiveKeys.set(file, await makeArchiveCacheKey(file));
+  return archiveKeys.get(file);
+}
+
+async function extractCachedGrfEntry(file, entry) {
+  const key = await archiveCacheKey(file);
+  try {
+    const cached = await getCachedAsset(key, entry.name);
+    if (cached) return cached;
+  } catch (error) {
+    console.warn("GRF asset cache read failed:", error);
+  }
+  const data = await extractCachedGrfEntry(file, entry);
+  try {
+    const result = await putCachedAsset(key, entry.name, data);
+    if (!result.cached && cacheStatus) cacheStatus.textContent = result.reason;
+  } catch (error) {
+    if (cacheStatus) cacheStatus.textContent = "อ่านไฟล์ได้ แต่บันทึก Cache ไม่สำเร็จ: " + error.message;
+  }
+  return data;
+}
+
+async function refreshAssetCacheStatus() {
+  if (!cacheStatus) return;
+  try {
+    const [stats, estimate] = await Promise.all([getAssetCacheStats(), getStorageEstimate()]);
+    const mib = value => (value / 1024 / 1024).toFixed(1) + " MB";
+    cacheStatus.textContent = `Cache ในเครื่อง: ${stats.archiveCount} GRF index · ${stats.entryCount.toLocaleString()} รายการ · ${stats.cachedAssetCount} ไฟล์ / ${mib(stats.cachedBytes)}`
+      + (estimate?.quota ? ` · พื้นที่เบราว์เซอร์ ${mib(estimate.usage)} / ${mib(estimate.quota)}` : "");
+  } catch (error) {
+    cacheStatus.textContent = "IndexedDB ใช้งานไม่ได้: " + error.message;
+  }
+}
+
+document.querySelector("#grf-cache-clear").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  if (!confirm("ล้างดัชนี GRF และไฟล์ Asset ที่เก็บไว้ในเบราว์เซอร์หรือไม่? ไฟล์ GRF ต้นฉบับจะไม่ถูกลบ")) return;
+  button.disabled = true;
+  try {
+    await clearAssetCache();
+    await refreshAssetCacheStatus();
+    button.textContent = "ล้าง Cache แล้ว";
+  } catch (error) {
+    button.textContent = "ล้างไม่สำเร็จ";
+    if (cacheStatus) cacheStatus.textContent = error.message;
+  } finally { button.disabled = false; }
+});
+
+requestPersistentStorage().then(result => {
+  if (cacheStatus && result.supported && !result.persisted) {
+    cacheStatus.textContent = "เบราว์เซอร์ยังไม่อนุญาต Persistent Storage · ข้อมูล Cache อาจถูกลบเมื่อพื้นที่เครื่องเต็ม";
+  }
+}).finally(refreshAssetCacheStatus);
 
 function decodeGrfName(bytes) {
   try { return new TextDecoder("euc-kr").decode(bytes); }
@@ -511,7 +577,7 @@ async function loadGndTexturePixels(file, entries, gnd) {
     const entry = byPath.get(path) || byPath.get("data/" + path) || (path.startsWith("data/") ? byPath.get(path.slice(5)) : null);
     if (!entry || !(entry.flags & 0x01) || entry.realSize > 32 * 1024 * 1024) { missing.push(gnd.textures[textureId]); continue; }
     try {
-      const raw = await extractGrfEntry(file, entry);
+      const raw = await extractCachedGrfEntry(file, entry);
       let decoded;
       if (entry.name.toLowerCase().endsWith(".tga")) {
         decoded = decodeTga(raw);
@@ -546,7 +612,7 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
   button.addEventListener("click", async () => {
     button.disabled = true; button.textContent = "กำลังอ่าน " + ext.toUpperCase() + "...";
     try {
-      const raw = await extractGrfEntry(file, entry);
+      const raw = await extractCachedGrfEntry(file, entry);
       if (ext === "gat") {
         const map = decodeGat(raw); renderGatPreview(host, map);
         const stats = document.createElement("p");
@@ -604,7 +670,7 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
         for (const candidate of selected) {
           if (!(candidate.flags & 0x01)) throw new Error(candidate.name + " ไม่ใช่ไฟล์ข้อมูล");
         }
-        const rawFiles = await Promise.all(selected.map(candidate => extractGrfEntry(file, candidate)));
+        const rawFiles = await Promise.all(selected.map(candidate => extractCachedGrfEntry(file, candidate)));
         selected.forEach((candidate, index) => { decoded[candidate.name.split(".").pop().toLowerCase()] = rawFiles[index]; });
         const gat = decodeGat(decoded.gat);
         const header = document.createElement("p");
@@ -665,7 +731,7 @@ function renderGrfEntries(container, entries, file, query = "") {
     try {
       for (let i = 0; i < eligible.length; i++) {
         batch.textContent = "กำลังดึง " + (i + 1) + "/" + eligible.length + "...";
-        const data = await extractGrfEntry(file, eligible[i]);
+        const data = await extractCachedGrfEntry(file, eligible[i]);
         extracted.push({ name: eligible[i].name, data });
       }
       const base = file.name.toLowerCase().endsWith(".grf") ? file.name.slice(0, -4) : "ragnarok";
@@ -699,7 +765,7 @@ function renderGrfEntries(container, entries, file, query = "") {
       download.disabled = true;
       download.textContent = 'กำลังดึง...';
       try {
-        const data = await extractGrfEntry(file, entry);
+        const data = await extractCachedGrfEntry(file, entry);
         const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
         const anchor = document.createElement('a');
         anchor.href = url;
@@ -719,7 +785,7 @@ function renderGrfEntries(container, entries, file, query = "") {
       const previewHost = document.createElement("div"); previewHost.className = "grf-spr-preview";
       preview.addEventListener("click", async () => {
         preview.disabled = true; preview.textContent = "กำลังอ่าน SPR...";
-        try { const raw = await extractGrfEntry(file, entry); const decoded = decodeSpr(raw); renderSprPreview(previewHost, decoded); preview.textContent = "ซ่อน/อ่านภาพ SPR"; }
+        try { const raw = await extractCachedGrfEntry(file, entry); const decoded = decodeSpr(raw); renderSprPreview(previewHost, decoded); preview.textContent = "ซ่อน/อ่านภาพ SPR"; }
         catch (error) { preview.textContent = "อ่าน SPR ไม่สำเร็จ"; preview.title = error.message; meta.textContent += " · " + error.message; }
         finally { preview.disabled = false; }
       });
@@ -734,7 +800,7 @@ function renderGrfEntries(container, entries, file, query = "") {
           const sprName = entry.name.replace(/\.act$/i, ".spr").toLowerCase();
           const sprEntry = entries.find(candidate => candidate.name.toLowerCase() === sprName);
           if (!sprEntry) throw new Error("ไม่พบไฟล์ SPR ชื่อเดียวกันใน GRF นี้");
-          const [actRaw, sprRaw] = await Promise.all([extractGrfEntry(file, entry), extractGrfEntry(file, sprEntry)]);
+          const [actRaw, sprRaw] = await Promise.all([extractCachedGrfEntry(file, entry), extractCachedGrfEntry(file, sprEntry)]);
           const act = decodeAct(actRaw), spr = decodeSpr(sprRaw);
           renderActPreview(previewHost, act, spr);
           preview.textContent = "โหลด ACT/SPR แล้ว";
@@ -760,9 +826,20 @@ function addGrfTableButton(row, file, version = 0x300) {
     button.textContent = "กำลังอ่าน File Table...";
     output.textContent = "อ่านเฉพาะตารางรายการ ไม่โหลดไฟล์ GRF ทั้งก้อน";
     try {
-      const result = version === 0x200 ? await readGrf200Table(file) : await readGrf300Table(file);
+      const key = await archiveCacheKey(file);
+      let result = await getCachedArchiveIndex(key);
+      const cacheHit = Boolean(result);
+      if (!result) {
+        result = version === 0x200 ? await readGrf200Table(file) : await readGrf300Table(file);
+        await putCachedArchiveIndex(key, {
+          fileName: file.name, fileSize: file.size, version,
+          compressedSize: result.compressedSize, decompressedSize: result.decompressedSize,
+          tableStart: result.tableStart, entries: result.entries
+        });
+        await refreshAssetCacheStatus();
+      }
       const summary = document.createElement("p");
-      summary.textContent = `อ่านตารางสำเร็จ · ${result.entries.length.toLocaleString()} รายการ · ตารางบีบอัด ${(result.compressedSize / 1024).toFixed(1)} KB`;
+      summary.textContent = `อ่านตารางสำเร็จ ${cacheHit ? "จาก Cache" : "จาก GRF"} · ${result.entries.length.toLocaleString()} รายการ · ตารางบีบอัด ${(result.compressedSize / 1024).toFixed(1)} KB`;
       const search = document.createElement("input");
       search.type = "search";
       search.placeholder = "ค้นหา sprite / monster / item / map หรือชื่อไฟล์...";
