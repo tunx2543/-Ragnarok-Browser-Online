@@ -134,7 +134,9 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
     await new Promise(resolve => prodServer.close(resolve));
   }
 
-  // Verified GM via Supabase + rAthena group_id >= 99 + combat test
+  // Only the explicit GM_EMAILS allowlist grants GM; rAthena group_id alone does not.
+  const previousGmEmails = process.env.GM_EMAILS;
+  process.env.GM_EMAILS = "gm@test.local";
   const gmHttpServer = http.createServer();
   const gmWorld = new GameWorldServer({
     authenticateToken: async token => {
@@ -143,8 +145,11 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
       return null;
     },
     supabaseRequest: null,
-    getProfile: async id => (id === "u_gm" ? { rathena_account_id: 2000001 } : null),
-    findRathenaAccount: async aid => (aid === 2000001 ? { account_id: 2000001, group_id: 99 } : null),
+    getProfile: async id => (
+      id === "u_gm" ? { rathena_account_id: 2000001 } :
+      id === "u_player" ? { rathena_account_id: 2000002 } : null
+    ),
+    findRathenaAccount: async aid => ([2000001, 2000002].includes(aid) ? { account_id: aid, group_id: 99 } : null),
     isProduction: true
   });
   gmWorld.attach(gmHttpServer);
@@ -218,5 +223,7 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
     userWs.close();
     gmWorld.close();
     await new Promise(resolve => gmHttpServer.close(resolve));
+    if (previousGmEmails === undefined) delete process.env.GM_EMAILS;
+    else process.env.GM_EMAILS = previousGmEmails;
   }
 });
