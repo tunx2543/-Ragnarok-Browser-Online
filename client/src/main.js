@@ -245,7 +245,7 @@ function decodeSpr(buffer) {
   const need = (count, label) => { if (count < 0 || pos + count > bytes.length) throw new Error("SPR ข้อมูลไม่ครบที่ " + label); };
   need(6, "header");
   if (bytes[0] !== 0x53 || bytes[1] !== 0x50) throw new Error("ไม่ใช่ไฟล์ SPR (ไม่มีลายเซ็น SP)");
-  const major = bytes[2], minor = bytes[3], version = major + minor / 10;
+  const minor = bytes[2], major = bytes[3], version = major + minor / 10;
   pos = 4;
   const indexedCount = view.getUint16(pos, true); pos += 2;
   const trueColorCount = major >= 2 ? (need(2, "จำนวนภาพ RGBA"), view.getUint16(pos, true)) : 0;
@@ -310,7 +310,8 @@ function sprSpriteCanvas(decoded, spriteIndex) {
   } else {
     for (let p = 0; p < sprite.width * sprite.height; p++) {
       const src = p * 4, out = p * 4;
-      image.data[out] = sprite.abgr[src + 3]; image.data[out + 1] = sprite.abgr[src + 2]; image.data[out + 2] = sprite.abgr[src + 1]; image.data[out + 3] = sprite.abgr[src];
+      const sourcePixel = ((sprite.height - 1 - Math.floor(p / sprite.width)) * sprite.width + (p % sprite.width)) * 4;
+      image.data[out] = sprite.abgr[sourcePixel + 3]; image.data[out + 1] = sprite.abgr[sourcePixel + 2]; image.data[out + 2] = sprite.abgr[sourcePixel + 1]; image.data[out + 3] = sprite.abgr[sourcePixel];
     }
   }
   ctx.putImageData(image, 0, 0); return canvas;
@@ -336,11 +337,11 @@ function decodeAct(buffer) {
   need(16, "header");
   if (bytes[0] !== 0x41 || bytes[1] !== 0x43) throw new Error("ไม่ใช่ไฟล์ ACT (ไม่มีลายเซ็น AC)");
   const versionMinor = bytes[2], versionMajor = bytes[3], version = versionMajor * 256 + versionMinor;
-  if (![0x0200,0x0201,0x0203,0x0204,0x0205].includes(version)) throw new Error("ACT เวอร์ชัน 0x" + version.toString(16) + " ยังไม่รองรับ");
+  if (![0x0200,0x0201,0x0202,0x0203,0x0204,0x0205].includes(version)) throw new Error("ACT เวอร์ชัน 0x" + version.toString(16) + " ยังไม่รองรับ");
   pos = 4; const actionCount = view.getUint16(pos, true); pos += 2 + 10;
   if (!actionCount || actionCount > 1024) throw new Error("จำนวน ACT actions ไม่ถูกต้อง");
   const actions = []; let totalFrames = 0;
-  const layerBytes = version >= 0x0205 ? 44 : version >= 0x0204 ? 40 : 32;
+  const layerBytes = version >= 0x0205 ? 44 : version >= 0x0204 ? 36 : 32;
   for (let a = 0; a < actionCount; a++) {
     need(4, "action frame count"); const frameCount = view.getUint32(pos, true); pos += 4;
     if (!frameCount || frameCount > 10000 || totalFrames + frameCount > 50000) throw new Error("จำนวน ACT frames เกินขีดจำกัด");
@@ -360,9 +361,8 @@ function decodeAct(buffer) {
           rotation = view.getInt32(pos + 28, true); imageType = view.getInt32(pos + 32, true);
           width = view.getInt32(pos + 36, true); height = view.getInt32(pos + 40, true);
         } else if (version >= 0x0204) {
-          const scale = view.getFloat32(pos + 20, true);
-          scaleX = scale * view.getFloat32(pos + 24, true); scaleY = scale * view.getFloat32(pos + 28, true);
-          rotation = view.getInt32(pos + 32, true); imageType = view.getInt32(pos + 36, true);
+          scaleX = view.getFloat32(pos + 20, true); scaleY = view.getFloat32(pos + 24, true);
+          rotation = view.getInt32(pos + 28, true); imageType = view.getInt32(pos + 32, true);
         } else {
           scaleX = scaleY = view.getFloat32(pos + 20, true);
           rotation = view.getInt32(pos + 24, true); imageType = view.getInt32(pos + 28, true);
@@ -395,7 +395,7 @@ function decodeAct(buffer) {
       events.push(new TextDecoder().decode(raw.subarray(0, zero < 0 ? 40 : zero))); pos += 40;
     }
   }
-  if (version >= 0x0203) {
+  if (version >= 0x0202) {
     need(actionCount * 4, "frame intervals");
     for (let i = 0; i < actionCount; i++) {
       const interval = view.getFloat32(pos, true); pos += 4;
@@ -437,23 +437,31 @@ function renderActFrame(host, act, spr, actionIndex, frameIndex, scale = 2) {
   host.prepend(info);
 }
 function renderActPreview(host, act, spr) {
-  let actionIndex = 0, frameIndex = 0;
+  let actionIndex = 0, frameIndex = 0, timer = null;
   const controls = document.createElement("div"); controls.className = "grf-quick-filters";
   const actionSelect = document.createElement("select");
   act.actions.forEach((action, i) => { const option = document.createElement("option"); option.value = i; option.textContent = "Action " + (i + 1) + " (" + action.frames.length + " frames)"; actionSelect.append(option); });
   const frameSelect = document.createElement("select");
+  const play = document.createElement("button"); play.type = "button"; play.textContent = "▶ เล่นแอนิเมชัน";
+  const view = document.createElement("div"); view.className = "grf-spr-preview";
   const draw = () => {
     const action = act.actions[actionIndex]; frameSelect.replaceChildren();
     action.frames.forEach((_, i) => { const option = document.createElement("option"); option.value = i; option.textContent = "Frame " + (i + 1); frameSelect.append(option); });
     frameIndex = Math.min(frameIndex, action.frames.length - 1); frameSelect.value = frameIndex;
     renderActFrame(view, act, spr, actionIndex, frameIndex);
   };
-  const view = document.createElement("div"); view.className = "grf-spr-preview";
-  actionSelect.addEventListener("change", () => { actionIndex = Number(actionSelect.value); frameIndex = 0; draw(); });
+  const stop = () => { if (timer !== null) clearInterval(timer); timer = null; play.textContent = "▶ เล่นแอนิเมชัน"; };
+  play.addEventListener("click", () => {
+    if (timer !== null) { stop(); return; }
+    const advance = () => { frameIndex = (frameIndex + 1) % act.actions[actionIndex].frames.length; frameSelect.value = frameIndex; renderActFrame(view, act, spr, actionIndex, frameIndex); };
+    const delay = Math.max(25, Math.min(1000, act.actions[actionIndex].interval * 25));
+    timer = setInterval(advance, delay); play.textContent = "⏸ หยุด";
+  });
+  actionSelect.addEventListener("change", () => { stop(); actionIndex = Number(actionSelect.value); frameIndex = 0; draw(); });
   frameSelect.addEventListener("change", () => { frameIndex = Number(frameSelect.value); renderActFrame(view, act, spr, actionIndex, frameIndex); });
-  controls.append(actionSelect, frameSelect);
+  controls.append(actionSelect, frameSelect, play);
   host.replaceChildren(controls, view); draw();
-  const note = document.createElement("small"); note.textContent = "ACT " + (act.version >> 8) + "." + (act.version & 255) + " · " + act.actions.length + " actions · " + act.events.length + " events";
+  const note = document.createElement("small"); note.textContent = "ACT " + (act.version >> 8) + "." + ((act.version & 255) / 10).toFixed(1) + " · " + act.actions.length + " actions · " + act.events.length + " events";
   host.prepend(note);
 }
 function safeDownloadName(path) {
