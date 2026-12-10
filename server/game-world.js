@@ -1,0 +1,1387 @@
+import { WebSocketServer } from "ws";
+import {
+  RO_ITEMS,
+  RO_JOBS,
+  RO_MAPS,
+  RO_MODES,
+  RO_MONSTERS,
+  RO_SKILLS,
+  computeDerivedStats,
+  computeDamage,
+  expForNextBaseLevel,
+  expForNextJobLevel,
+  statPointCost
+} from "../shared/ro-config.js";
+
+function computeDir(dx, dy) {
+  // Maps delta (dx, dy) in GAT coordinates (+X East, +Y North) to RO 8-direction index (0=S..7=SE)
+  if (dx === 0 && dy === 0) return 0;
+  const angle = Math.atan2(dy, dx); // 0=E, PI/2=N, PI=W, -PI/2=S
+  // South (-PI/2) -> 0, SW (-3PI/4) -> 1, W (PI) -> 2, NW (3PI/4) -> 3, N (PI/2) -> 4, NE (PI/4) -> 5, E (0) -> 6, SE (-PI/4) -> 7
+  const deg = (angle * 180) / Math.PI;
+  const shifted = ((-deg - 90 + 360) % 360);
+  return Math.round(shifted / 45) % 8;
+}
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+function dist(ax, ay, bx, by) {
+  return Math.hypot(ax - bx, ay - by);
+}
+
+export class GameWorldServer {
+  constructor({ authenticateToken, supabaseRequest, findRathenaAccount, getProfile }) {
+    this.authenticateToken = authenticateToken;
+    this.supabaseRequest = supabaseRequest;
+    this.findRathenaAccount = findRathenaAccount;
+    this.getProfile = getProfile;
+
+    this.mode = RO_MODES.PRE_RENEWAL;
+    this.accounts = new Map(); // accountId -> { id, email, gmLevel, characters: [] }
+    this.clients = new Map(); // ws -> session
+    this.maps = new Map(); // mapName -> { name, npcs, warps, monsters, drops }
+    this.parties = new Map(); // partyId -> { id, name, leaderId, memberIds: Set<charId> }
+    this.nextId = 1;
+
+    this._initDefaultMaps();
+    this.tickHandle = setInterval(() => this._tick(0.1), 100);
+  }
+
+  _uid(prefix) {
+    return `${prefix}_${this.nextId++}`;
+  }
+
+  _initDefaultMaps() {
+    for (const mapName of Object.keys(RO_MAPS)) {
+      this._ensureMap(mapName);
+    }
+  }
+
+  _ensureMap(mapName) {
+    const key = String(mapName || "prontera").toLowerCase();
+    if (this.maps.has(key)) return this.maps.get(key);
+
+    const cfg = RO_MAPS[key] || {
+      name: key,
+      nameTh: key,
+      town: false,
+      defaultSpawn: { x: 150, y: 150 },
+      warps: [{ x: 150, y: 140, radius: 5, toMap: "prontera", toX: 156, toY: 184, label: "กลับ → Prontera" }],
+      npcs: [{ id: `npc_kafra_${key}`, name: "Kafra Employee", sprite: "4_f_kafra1", x: 154, y: 154, dir: 0, kind: "kafra" }],
+      spawns: [
+        { mob: "poring", count: 8, area: [100, 200, 100, 200] },
+        { mob: "lunatic", count: 5, area: [100, 200, 100, 200] },
+        { mob: "poporing", count: 3, area: [110, 190, 110, 190] }
+      ]
+    };
+
+    const instance = {
+      name: key,
+      config: cfg,
+      npcs: cfg.npcs.map(n => ({ ...n, kind: "npc", npcType: n.kind })),
+      warps: cfg.warps.map(w => ({ ...w })),
+      monsters: new Map(),
+      drops: new Map()
+    };
+
+    for (const sp of cfg.spawns || []) {
+      for (let i = 0; i < sp.count; i++) {
+        this._spawnMonster(instance, sp.mob, sp.area);
+      }
+    }
+
+    this.maps.set(key, instance);
+    return instance;
+  }
+
+  _spawnMonster(mapInstance, mobKey, area = [110, 190, 110, 190], exactPos = null) {
+    const tpl = RO_MONSTERS[mobKey];
+    if (!tpl) return null;
+    const [x0, x1, y0, y1] = area;
+    const spawnX = exactPos ? exactPos.x : Math.floor(x0 + Math.random() * Math.max(1, x1 - x0));
+    const spawnY = exactPos ? exactPos.y : Math.floor(y0 + Math.random() * Math.max(1, y1 - y0));
+    const mob = {
+      id: this._uid("mob"),
+      kind: "monster",
+      mobKey,
+      name: tpl.name,
+      sprite: tpl.sprite,
+      lv: tpl.lv,
+      hp: tpl.maxHp,
+      maxHp: tpl.maxHp,
+      atk: tpl.atk,
+      def: tpl.def,
+      mdef: tpl.mdef,
+      baseExp: tpl.baseExp,
+      jobExp: tpl.jobExp,
+      speed: tpl.speed,
+      range: tpl.range,
+      aggressive: tpl.aggressive,
+      drops: tpl.drops,
+      x: spawnX,
+      y: spawnY,
+      spawnX,
+      spawnY,
+      area,
+      targetX: spawnX,
+      targetY: spawnY,
+      dir: Math.floor(Math.random() * 8),
+      action: "idle",
+      targetCharId: null,
+      nextAttackAt: 0,
+      nextMoveAt: Date.now() + 1000 + Math.random() * 3000,
+      deadUntil: 0
+    };
+    mapInstance.monsters.set(mob.id, mob);
+    return mob;
+  }
+
+  _isGmEmail(email) {
+    const list = (process.env.GM_EMAILS || "")
+      .split(",")
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    return email ? list.includes(email.toLowerCase()) : false;
+  }
+
+  _getOrCreateAccount(id, email, gmLevel = 0) {
+    if (!this.accounts.has(id)) {
+      this.accounts.set(id, {
+        id,
+        email,
+        gmLevel,
+        characters: []
+      });
+    } else {
+      const acc = this.accounts.get(id);
+      acc.gmLevel = Math.max(acc.gmLevel, gmLevel);
+    }
+    return this.accounts.get(id);
+  }
+
+  _serializeChar(c) {
+    const derived = computeDerivedStats(c, this.mode);
+    c.maxHp = derived.maxHp;
+    c.maxSp = derived.maxSp;
+    c.hp = clamp(c.hp, 0, c.maxHp);
+    c.sp = clamp(c.sp, 0, c.maxSp);
+    return {
+      ...c,
+      derived,
+      nextBaseExp: expForNextBaseLevel(c.baseLv, this.mode),
+      nextJobExp: expForNextJobLevel(c.jobLv, c.job, this.mode)
+    };
+  }
+
+  attach(httpServer) {
+    this.wss = new WebSocketServer({ server: httpServer, path: "/ws" });
+    this.wss.on("connection", ws => {
+      const session = {
+        ws,
+        account: null,
+        char: null,
+        attackTargetId: null,
+        nextAttackAt: 0,
+        skillCooldowns: new Map(),
+        lastChatAt: 0
+      };
+      this.clients.set(ws, session);
+      this._send(ws, {
+        type: "welcome",
+        mode: this.mode,
+        serverTime: Date.now(),
+        rathenaConfigured: Boolean(process.env.RATHENA_DB_HOST)
+      });
+
+      ws.on("message", raw => {
+        this._handleMessage(session, raw).catch(err => {
+          this._send(ws, { type: "error", message: err?.message || "Server error" });
+        });
+      });
+
+      ws.on("close", () => {
+        if (session.char) {
+          const mapName = session.char.map;
+          this._broadcastToMap(mapName, { type: "entity:remove", id: session.char.id }, session.char.id);
+        }
+        this.clients.delete(ws);
+      });
+    });
+  }
+
+  close() {
+    clearInterval(this.tickHandle);
+    if (this.wss) {
+      for (const client of this.wss.clients) {
+        try { client.close(); } catch {}
+      }
+      this.wss.close();
+    }
+  }
+
+  _send(ws, payload) {
+    if (ws.readyState === 1) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
+  _broadcastAll(payload) {
+    for (const [ws] of this.clients) this._send(ws, payload);
+  }
+
+  _broadcastToMap(mapName, payload, excludeCharId = null) {
+    for (const [ws, sess] of this.clients) {
+      if (sess.char && sess.char.map === mapName && sess.char.id !== excludeCharId) {
+        this._send(ws, payload);
+      }
+    }
+  }
+
+  async _handleMessage(session, raw) {
+    let msg;
+    try {
+      msg = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg.type !== "string") return;
+
+    if (msg.type === "auth") {
+      return this._handleAuth(session, msg);
+    }
+
+    if (!session.account) {
+      return this._send(session.ws, { type: "error", message: "กรุณาเข้าสู่ระบบก่อน" });
+    }
+
+    switch (msg.type) {
+      case "char:create":
+        return this._handleCharCreate(session, msg);
+      case "char:delete":
+        return this._handleCharDelete(session, msg);
+      case "char:select":
+        return this._handleCharSelect(session, msg);
+      case "char:save":
+        return this._send(session.ws, { type: "toast", message: "บันทึกข้อมูลตัวละครบน Server แล้ว" });
+      case "move":
+        return this._handleMove(session, msg);
+      case "attack":
+        return this._handleAttackRequest(session, msg);
+      case "skill:use":
+        return this._handleSkillUse(session, msg);
+      case "stat:up":
+        return this._handleStatUp(session, msg);
+      case "item:use":
+        return this._handleItemUse(session, msg);
+      case "item:equip":
+        return this._handleItemEquip(session, msg);
+      case "item:unequip":
+        return this._handleItemUnequip(session, msg);
+      case "drop:pickup":
+        return this._handlePickup(session, msg);
+      case "npc:talk":
+        return this._handleNpcTalk(session, msg);
+      case "npc:action":
+        return this._handleNpcAction(session, msg);
+      case "warp:enter":
+        return this._handleWarpEnter(session, msg);
+      case "chat:send":
+        return this._handleChat(session, msg);
+      case "party:create":
+        return this._handlePartyCreate(session, msg);
+      case "party:invite":
+        return this._handlePartyInvite(session, msg);
+      case "party:leave":
+        return this._handlePartyLeave(session);
+      case "mode:set":
+        if (session.account.gmLevel < 99) {
+          return this._send(session.ws, { type: "error", message: "ต้องมีสิทธิ์ GM เพื่อเปลี่ยน Pre-Renewal / Renewal" });
+        }
+        return this._setMode(msg.mode, session);
+    }
+  }
+
+  async _handleAuth(session, msg) {
+    let accountId = null;
+    let email = "adventurer@local";
+    let gmLevel = 0;
+
+    if (msg.token && this.authenticateToken) {
+      const auth = await this.authenticateToken(msg.token);
+      if (!auth) {
+        return this._send(session.ws, { type: "auth:error", message: "Supabase session ไม่ถูกต้องหรือหมดอายุ" });
+      }
+      accountId = auth.user.id;
+      email = auth.user.email || accountId;
+      if (this._isGmEmail(email)) gmLevel = 99;
+      if (this.getProfile && this.findRathenaAccount) {
+        const profile = await this.getProfile(accountId).catch(() => null);
+        if (profile?.rathena_account_id) {
+          const ra = await this.findRathenaAccount(profile.rathena_account_id).catch(() => null);
+          if (ra && Number(ra.group_id) >= 99) gmLevel = 99;
+        }
+      }
+    } else if (!process.env.SUPABASE_URL || !process.env.SUPABASE_PUBLISHABLE_KEY) {
+      // Local standalone server mode when Supabase Auth env vars are not configured
+      const name = String(msg.username || "Player").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 20) || "Player";
+      accountId = `local_${name.toLowerCase()}`;
+      email = `${name}@local`;
+      // Grant GM testing level only in unconfigured local dev mode
+      gmLevel = 99;
+    } else {
+      return this._send(session.ws, { type: "auth:error", message: "กรุณาเข้าสู่ระบบผ่าน Supabase Auth" });
+    }
+
+    const account = this._getOrCreateAccount(accountId, email, gmLevel);
+    session.account = account;
+    this._send(session.ws, {
+      type: "auth:ok",
+      account: { id: account.id, email: account.email, gmLevel: account.gmLevel },
+      mode: this.mode,
+      characters: account.characters.map(c => this._serializeChar(c))
+    });
+  }
+
+  _handleCharCreate(session, msg) {
+    const acc = session.account;
+    if (acc.characters.length >= 6) {
+      return this._send(session.ws, { type: "error", message: "สร้างตัวละครได้สูงสุด 6 ตัว" });
+    }
+    const name = String(msg.name || "").trim().slice(0, 24);
+    if (name.length < 2) {
+      return this._send(session.ws, { type: "error", message: "ชื่อตัวละครต้องมีอย่างน้อย 2 ตัวอักษร" });
+    }
+    const sex = msg.sex === "F" ? "F" : "M";
+    const hairId = clamp(Number(msg.hairId) || 1, 1, 25);
+
+    const char = {
+      id: this._uid("char"),
+      accountId: acc.id,
+      kind: "player",
+      name,
+      job: "novice",
+      sex,
+      hairId,
+      baseLv: 1,
+      jobLv: 1,
+      baseExp: 0,
+      jobExp: 0,
+      zeny: 500,
+      statPoints: 48,
+      skillPoints: 1,
+      stats: { str: 5, agi: 5, vit: 5, int: 5, dex: 5, luk: 5 },
+      equipment: { weapon: 1201, armor: 2301 },
+      inventory: [
+        { itemId: 512, qty: 10 },
+        { itemId: 501, qty: 10 },
+        { itemId: 601, qty: 3 },
+        { itemId: 602, qty: 2 }
+      ],
+      map: "prontera",
+      saveMap: "prontera",
+      saveX: 156,
+      saveY: 184,
+      x: 156,
+      y: 184,
+      targetX: 156,
+      targetY: 184,
+      dir: 0,
+      action: "idle",
+      hp: 100,
+      maxHp: 100,
+      sp: 30,
+      maxSp: 30,
+      partyId: null,
+      gmLevel: acc.gmLevel
+    };
+    const d = computeDerivedStats(char, this.mode);
+    char.maxHp = d.maxHp;
+    char.hp = d.maxHp;
+    char.maxSp = d.maxSp;
+    char.sp = d.maxSp;
+
+    acc.characters.push(char);
+    this._send(session.ws, {
+      type: "char:list",
+      characters: acc.characters.map(c => this._serializeChar(c))
+    });
+  }
+
+  _handleCharDelete(session, msg) {
+    const acc = session.account;
+    const idx = acc.characters.findIndex(c => c.id === msg.charId);
+    if (idx < 0) return;
+    if (session.char?.id === msg.charId) session.char = null;
+    acc.characters.splice(idx, 1);
+    this._send(session.ws, {
+      type: "char:list",
+      characters: acc.characters.map(c => this._serializeChar(c))
+    });
+  }
+
+  _handleCharSelect(session, msg) {
+    const acc = session.account;
+    const char = acc.characters.find(c => c.id === msg.charId);
+    if (!char) {
+      return this._send(session.ws, { type: "error", message: "ไม่พบตัวละครที่เลือก" });
+    }
+    if (session.char) {
+      this._broadcastToMap(session.char.map, { type: "entity:remove", id: session.char.id }, session.char.id);
+    }
+    char.gmLevel = acc.gmLevel;
+    session.char = char;
+    session.attackTargetId = null;
+    this._enterMap(session, char.map, char.x, char.y);
+  }
+
+  _enterMap(session, mapName, x, y) {
+    const char = session.char;
+    if (!char) return;
+    const prevMap = char.map;
+    if (prevMap && prevMap !== mapName) {
+      this._broadcastToMap(prevMap, { type: "entity:remove", id: char.id }, char.id);
+    }
+    const mapInst = this._ensureMap(mapName);
+    char.map = mapInst.name;
+    char.x = Number.isFinite(x) ? x : mapInst.config.defaultSpawn.x;
+    char.y = Number.isFinite(y) ? y : mapInst.config.defaultSpawn.y;
+    char.targetX = char.x;
+    char.targetY = char.y;
+    char.action = "idle";
+    session.attackTargetId = null;
+
+    this._send(session.ws, {
+      type: "map:enter",
+      mode: this.mode,
+      map: mapInst.name,
+      mapTitle: mapInst.config.nameTh || mapInst.config.name,
+      warps: mapInst.warps,
+      npcs: mapInst.npcs,
+      char: this._serializeChar(char)
+    });
+
+    this._sendMapSnapshot(session);
+    this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) }, char.id);
+  }
+
+  _publicPlayer(c) {
+    return {
+      id: c.id,
+      kind: "player",
+      name: c.name,
+      job: c.job,
+      sex: c.sex,
+      hairId: c.hairId,
+      baseLv: c.baseLv,
+      hp: c.hp,
+      maxHp: c.maxHp,
+      x: c.x,
+      y: c.y,
+      dir: c.dir,
+      action: c.action
+    };
+  }
+
+  _sendMapSnapshot(session) {
+    const char = session.char;
+    if (!char) return;
+    const mapInst = this.maps.get(char.map);
+    if (!mapInst) return;
+
+    const entities = [];
+    for (const [, s] of this.clients) {
+      if (s.char && s.char.map === char.map) {
+        entities.push({ ...this._publicPlayer(s.char), isLocal: s.char.id === char.id });
+      }
+    }
+    for (const mob of mapInst.monsters.values()) {
+      if (mob.deadUntil > Date.now()) continue;
+      entities.push({
+        id: mob.id,
+        kind: "monster",
+        name: mob.name,
+        sprite: mob.sprite,
+        lv: mob.lv,
+        hp: mob.hp,
+        maxHp: mob.maxHp,
+        x: mob.x,
+        y: mob.y,
+        dir: mob.dir,
+        action: mob.action
+      });
+    }
+    for (const npc of mapInst.npcs) {
+      entities.push({ ...npc });
+    }
+    for (const drop of mapInst.drops.values()) {
+      entities.push({
+        id: drop.id,
+        kind: "drop",
+        name: drop.name,
+        sprite: drop.resource,
+        itemId: drop.itemId,
+        qty: drop.qty,
+        x: drop.x,
+        y: drop.y
+      });
+    }
+
+    this._send(session.ws, {
+      type: "map:state",
+      map: mapInst.name,
+      entities
+    });
+  }
+
+  _handleMove(session, msg) {
+    const char = session.char;
+    if (!char || char.hp <= 0) return;
+    const tx = Number(msg.x);
+    const ty = Number(msg.y);
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
+    char.targetX = clamp(tx, 0, 512);
+    char.targetY = clamp(ty, 0, 512);
+    session.attackTargetId = null;
+  }
+
+  _handleAttackRequest(session, msg) {
+    const char = session.char;
+    if (!char || char.hp <= 0) return;
+    const mapInst = this.maps.get(char.map);
+    const mob = mapInst?.monsters.get(msg.targetId);
+    if (!mob || mob.deadUntil > Date.now()) return;
+    session.attackTargetId = mob.id;
+  }
+
+  _handleSkillUse(session, msg) {
+    const char = session.char;
+    if (!char || char.hp <= 0) return;
+    const skill = RO_SKILLS[msg.skillId];
+    if (!skill) return;
+    const job = RO_JOBS[char.job] || RO_JOBS.novice;
+    if (!job.skills.includes(skill.id) && char.gmLevel < 99) {
+      return this._send(session.ws, { type: "toast", message: "อาชีพนี้ยังไม่สามารถใช้สกิลนี้ได้" });
+    }
+    const now = Date.now();
+    const readyAt = session.skillCooldowns.get(skill.id) || 0;
+    if (now < readyAt) return;
+    if (char.sp < skill.sp) {
+      return this._send(session.ws, { type: "toast", message: "SP ไม่เพียงพอ" });
+    }
+    if (skill.zenyCost && char.zeny < skill.zenyCost) {
+      return this._send(session.ws, { type: "toast", message: "Zeny ไม่เพียงพอ" });
+    }
+
+    char.sp -= skill.sp;
+    if (skill.zenyCost) char.zeny -= skill.zenyCost;
+    session.skillCooldowns.set(skill.id, now + skill.cooldownMs);
+    char.action = skill.type === "magic" ? "cast" : "attack";
+
+    const derived = computeDerivedStats(char, this.mode);
+    const mapInst = this.maps.get(char.map);
+
+    if (skill.type === "heal") {
+      const amount = Math.floor((skill.power || 40) + char.stats.int * 3 + char.baseLv * 4);
+      char.hp = Math.min(derived.maxHp, char.hp + amount);
+      this._broadcastToMap(char.map, {
+        type: "combat:event",
+        kind: "heal",
+        sourceId: char.id,
+        targetId: char.id,
+        amount,
+        skillName: skill.name
+      });
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return;
+    }
+
+    if (skill.type === "buff") {
+      this._broadcastToMap(char.map, {
+        type: "combat:event",
+        kind: "buff",
+        sourceId: char.id,
+        targetId: char.id,
+        skillName: skill.name
+      });
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return;
+    }
+
+    // Offensive skill
+    const targetMob = mapInst?.monsters.get(msg.targetId || session.attackTargetId);
+    const center = targetMob || char;
+    const hitMobs = [];
+    if (skill.aoe) {
+      for (const mob of mapInst.monsters.values()) {
+        if (mob.deadUntil > now) continue;
+        if (dist(center.x, center.y, mob.x, mob.y) <= skill.aoe) hitMobs.push(mob);
+      }
+    } else if (targetMob && targetMob.deadUntil <= now) {
+      if (dist(char.x, char.y, targetMob.x, targetMob.y) <= skill.range + 2) {
+        hitMobs.push(targetMob);
+      } else {
+        char.targetX = targetMob.x;
+        char.targetY = targetMob.y;
+        return this._send(session.ws, { type: "toast", message: "เป้าหมายอยู่ไกลเกินระยะสกิล" });
+      }
+    }
+
+    for (const mob of hitMobs) {
+      const { damage, isCrit } = computeDamage({
+        attackerDerived: derived,
+        defenderDef: mob.def,
+        defenderSoftDef: mob.lv,
+        skill,
+        mode: this.mode
+      });
+      this._applyDamageToMob(session, mapInst, mob, damage, isCrit, skill.name);
+    }
+
+    this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+  }
+
+  _applyDamageToMob(session, mapInst, mob, damage, isCrit, skillName = null) {
+    const char = session.char;
+    mob.hp = Math.max(0, mob.hp - damage);
+    mob.targetCharId = char.id;
+    mob.action = "hurt";
+    char.dir = computeDir(mob.x - char.x, mob.y - char.y);
+
+    this._broadcastToMap(char.map, {
+      type: "combat:event",
+      kind: "damage",
+      sourceId: char.id,
+      targetId: mob.id,
+      damage,
+      isCrit,
+      skillName,
+      targetHp: mob.hp,
+      targetMaxHp: mob.maxHp
+    });
+
+    if (mob.hp <= 0) {
+      mob.deadUntil = Date.now() + 7000;
+      mob.targetCharId = null;
+      mob.action = "dead";
+      if (session.attackTargetId === mob.id) session.attackTargetId = null;
+
+      this._broadcastToMap(char.map, { type: "entity:remove", id: mob.id });
+
+      // Award EXP (party share on same map if in a party)
+      this._awardExp(char, mob.baseExp, mob.jobExp);
+
+      // Roll drops
+      for (const dropRule of mob.drops || []) {
+        if (Math.random() <= dropRule.rate) {
+          const item = RO_ITEMS[dropRule.itemId];
+          if (!item) continue;
+          const drop = {
+            id: this._uid("drop"),
+            kind: "drop",
+            itemId: item.id,
+            name: item.name,
+            resource: item.resource,
+            qty: 1,
+            x: mob.x + (Math.random() * 2 - 1),
+            y: mob.y + (Math.random() * 2 - 1),
+            expiresAt: Date.now() + 60_000
+          };
+          mapInst.drops.set(drop.id, drop);
+          this._broadcastToMap(char.map, {
+            type: "entity:upsert",
+            entity: { ...drop, sprite: drop.resource }
+          });
+        }
+      }
+    }
+  }
+
+  _awardExp(killer, baseExp, jobExp) {
+    const party = killer.partyId ? this.parties.get(killer.partyId) : null;
+    const recipients = [];
+    if (party) {
+      for (const [, sess] of this.clients) {
+        if (sess.char && party.memberIds.has(sess.char.id) && sess.char.map === killer.map && sess.char.hp > 0) {
+          recipients.push(sess);
+        }
+      }
+    }
+    if (!recipients.length) {
+      const killerSess = [...this.clients.values()].find(s => s.char?.id === killer.id);
+      if (killerSess) recipients.push(killerSess);
+    }
+
+    const shareBase = Math.max(1, Math.floor(baseExp / recipients.length));
+    const shareJob = Math.max(1, Math.floor(jobExp / recipients.length));
+
+    for (const sess of recipients) {
+      const c = sess.char;
+      c.baseExp += shareBase;
+      c.jobExp += shareJob;
+
+      let leveled = false;
+      while (c.baseExp >= expForNextBaseLevel(c.baseLv, this.mode)) {
+        c.baseExp -= expForNextBaseLevel(c.baseLv, this.mode);
+        c.baseLv++;
+        c.statPoints += Math.floor(c.baseLv / 5) + 3;
+        leveled = true;
+      }
+      while (c.jobExp >= expForNextJobLevel(c.jobLv, c.job, this.mode)) {
+        c.jobExp -= expForNextJobLevel(c.jobLv, c.job, this.mode);
+        c.jobLv++;
+        c.skillPoints++;
+      }
+
+      if (leveled) {
+        const d = computeDerivedStats(c, this.mode);
+        c.maxHp = d.maxHp;
+        c.maxSp = d.maxSp;
+        c.hp = c.maxHp;
+        c.sp = c.maxSp;
+        this._broadcastToMap(c.map, { type: "combat:event", kind: "levelup", targetId: c.id, baseLv: c.baseLv });
+      }
+      this._send(sess.ws, { type: "char:update", char: this._serializeChar(c) });
+    }
+  }
+
+  _handleStatUp(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    const stat = String(msg.stat || "").toLowerCase();
+    if (!["str", "agi", "vit", "int", "dex", "luk"].includes(stat)) return;
+    const cap = this.mode === RO_MODES.RENEWAL ? 130 : 99;
+    const cur = char.stats[stat];
+    if (cur >= cap) return;
+    const cost = statPointCost(cur);
+    if (char.statPoints < cost) {
+      return this._send(session.ws, { type: "toast", message: "Status Points ไม่พอ" });
+    }
+    char.statPoints -= cost;
+    char.stats[stat] = cur + 1;
+    this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+  }
+
+  _giveItem(char, itemId, qty = 1) {
+    const item = RO_ITEMS[itemId];
+    if (!item || qty < 1) return false;
+    if (item.type === "equip") {
+      for (let i = 0; i < qty; i++) char.inventory.push({ itemId, qty: 1 });
+    } else {
+      const slot = char.inventory.find(x => x.itemId === itemId);
+      if (slot) slot.qty += qty;
+      else char.inventory.push({ itemId, qty });
+    }
+    return true;
+  }
+
+  _handleItemUse(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    const idx = char.inventory.findIndex(x => x.itemId === msg.itemId && x.qty > 0);
+    if (idx < 0) return;
+    const item = RO_ITEMS[msg.itemId];
+    if (!item || item.type !== "consumable") return;
+
+    char.inventory[idx].qty--;
+    if (char.inventory[idx].qty <= 0) char.inventory.splice(idx, 1);
+
+    const d = computeDerivedStats(char, this.mode);
+    if (item.healHp) char.hp = Math.min(d.maxHp, char.hp + item.healHp);
+    if (item.healSp) char.sp = Math.min(d.maxSp, char.sp + item.healSp);
+    if (item.teleport === "save") {
+      this._enterMap(session, char.saveMap || "prontera", char.saveX || 156, char.saveY || 184);
+      return;
+    }
+    if (item.teleport === "random") {
+      const mapInst = this.maps.get(char.map);
+      const base = mapInst?.config.defaultSpawn || { x: 150, y: 150 };
+      this._enterMap(session, char.map, base.x + Math.floor(Math.random() * 40 - 20), base.y + Math.floor(Math.random() * 40 - 20));
+      return;
+    }
+    this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+  }
+
+  _handleItemEquip(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    const idx = char.inventory.findIndex(x => x.itemId === msg.itemId);
+    if (idx < 0) return;
+    const item = RO_ITEMS[msg.itemId];
+    if (!item || item.type !== "equip" || !item.slot) return;
+
+    const prev = char.equipment[item.slot];
+    char.inventory.splice(idx, 1);
+    if (prev) char.inventory.push({ itemId: prev, qty: 1 });
+    char.equipment[item.slot] = item.id;
+    this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+  }
+
+  _handleItemUnequip(session, msg) {
+    const char = session.char;
+    if (!char || !msg.slot) return;
+    const prev = char.equipment[msg.slot];
+    if (!prev) return;
+    delete char.equipment[msg.slot];
+    char.inventory.push({ itemId: prev, qty: 1 });
+    this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+  }
+
+  _handlePickup(session, msg) {
+    const char = session.char;
+    if (!char || char.hp <= 0) return;
+    const mapInst = this.maps.get(char.map);
+    const drop = mapInst?.drops.get(msg.dropId);
+    if (!drop) return;
+    if (dist(char.x, char.y, drop.x, drop.y) > 6) {
+      char.targetX = drop.x;
+      char.targetY = drop.y;
+      return;
+    }
+    mapInst.drops.delete(drop.id);
+    this._giveItem(char, drop.itemId, drop.qty);
+    char.action = "pickup";
+    this._broadcastToMap(char.map, { type: "entity:remove", id: drop.id });
+    this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+    this._send(session.ws, { type: "toast", message: `เก็บ ${drop.name} ×${drop.qty}` });
+  }
+
+  _handleNpcTalk(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    const mapInst = this.maps.get(char.map);
+    const npc = mapInst?.npcs.find(n => n.id === msg.npcId);
+    if (!npc) return;
+
+    if (npc.npcType === "kafra") {
+      return this._send(session.ws, {
+        type: "npc:dialog",
+        npc,
+        title: "Kafra Service",
+        body: "ยินดีต้อนรับสู่บริการ Kafra! ต้องการฟื้นฟู HP/SP หรือบันทึกจุดเกิดหรือไม่?",
+        options: [
+          { action: "heal", label: "ฟื้นฟู HP / SP เต็ม (ฟรี)" },
+          { action: "save", label: "บันทึกจุดเกิดที่นี่ (Save Point)" },
+          { action: "close", label: "ปิดหน้าต่าง" }
+        ]
+      });
+    }
+    if (npc.npcType === "job_master") {
+      const options = [];
+      if (char.job === "novice" && char.jobLv >= 10) {
+        for (const jobId of ["swordsman", "mage", "archer", "acolyte", "merchant", "thief"]) {
+          options.push({ action: "job_change", value: jobId, label: `เปลี่ยนอาชีพ → ${RO_JOBS[jobId].name}` });
+        }
+      } else if (["swordsman", "mage", "acolyte"].includes(char.job) && char.jobLv >= 40) {
+        const map2 = { swordsman: "knight", mage: "wizard", acolyte: "priest" };
+        const next = map2[char.job];
+        options.push({ action: "job_change", value: next, label: `เลื่อนขั้นอาชีพ → ${RO_JOBS[next].name}` });
+      }
+      options.push({ action: "close", label: "ปิดหน้าต่าง" });
+      return this._send(session.ws, {
+        type: "npc:dialog",
+        npc,
+        title: "Job Master",
+        body:
+          options.length > 1
+            ? "เจ้าพร้อมสำหรับการเปลี่ยนอาชีพแล้ว จงเลือกเส้นทางของเจ้า:"
+            : `ตอนนี้คุณเป็น ${RO_JOBS[char.job].name} (Job Lv.${char.jobLv}) · ต้องใช้ Job Lv.10 (สำหรับ Novice) หรือ Job Lv.40 (สำหรับคลาส 1)`,
+        options
+      });
+    }
+    if (npc.npcType === "shop") {
+      return this._send(session.ws, {
+        type: "npc:dialog",
+        npc,
+        title: npc.name,
+        body: "เลือกซื้อไอเทมหรือขายไอเทมในกระเป๋า:",
+        shopItems: (npc.items || []).map(id => RO_ITEMS[id]).filter(Boolean),
+        options: [{ action: "close", label: "ปิดร้านค้า" }]
+      });
+    }
+    if (npc.npcType === "warp") {
+      return this._send(session.ws, {
+        type: "npc:dialog",
+        npc,
+        title: "Warp Guide",
+        body: "เลือกเมืองหรือทุ่งเก็บเลเวลที่ต้องการเดินทาง (ฟรี):",
+        options: [
+          { action: "warp", value: "prontera", label: "Prontera (เมืองหลวง)" },
+          { action: "warp", value: "prt_fild08", label: "Prontera Field 08 (Poring / Lunatic)" },
+          { action: "warp", value: "izlude", label: "Izlude (เมืองท่า)" },
+          { action: "warp", value: "geffen", label: "Geffen (เมืองเวทมนตร์)" },
+          { action: "warp", value: "payon", label: "Payon (หมู่บ้านพายอน)" },
+          { action: "warp", value: "morocc", label: "Morocc (เมืองทะเลทราย)" },
+          { action: "close", label: "ยกเลิก" }
+        ]
+      });
+    }
+  }
+
+  _handleNpcAction(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    if (msg.action === "heal") {
+      const d = computeDerivedStats(char, this.mode);
+      char.hp = d.maxHp;
+      char.sp = d.maxSp;
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      this._send(session.ws, { type: "toast", message: "ฟื้นฟู HP และ SP เต็มแล้ว" });
+    } else if (msg.action === "save") {
+      char.saveMap = char.map;
+      char.saveX = Math.round(char.x);
+      char.saveY = Math.round(char.y);
+      this._send(session.ws, { type: "toast", message: `บันทึกจุดเกิดที่ ${char.saveMap} (${char.saveX}, ${char.saveY})` });
+    } else if (msg.action === "job_change") {
+      const targetJob = RO_JOBS[msg.value];
+      if (!targetJob) return;
+      if (char.job === "novice" && char.jobLv >= 10 && targetJob.tier === 1) {
+        char.job = targetJob.id;
+        char.jobLv = 1;
+        char.jobExp = 0;
+      } else if (targetJob.tier === 2 && char.jobLv >= 40) {
+        char.job = targetJob.id;
+        char.jobLv = 1;
+        char.jobExp = 0;
+      } else {
+        return this._send(session.ws, { type: "toast", message: "Job Level ยังไม่ถึงเกณฑ์" });
+      }
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+      this._send(session.ws, { type: "toast", message: `เปลี่ยนอาชีพเป็น ${targetJob.name} สำเร็จ!` });
+    } else if (msg.action === "buy") {
+      const item = RO_ITEMS[Number(msg.itemId)];
+      const qty = clamp(Number(msg.qty) || 1, 1, 100);
+      if (!item) return;
+      const total = item.price * qty;
+      if (char.zeny < total) return this._send(session.ws, { type: "toast", message: "Zeny ไม่พอ" });
+      char.zeny -= total;
+      this._giveItem(char, item.id, qty);
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      this._send(session.ws, { type: "toast", message: `ซื้อ ${item.name} ×${qty} สำเร็จ` });
+    } else if (msg.action === "sell") {
+      const idx = char.inventory.findIndex(x => x.itemId === Number(msg.itemId));
+      if (idx < 0) return;
+      const item = RO_ITEMS[char.inventory[idx].itemId];
+      const qty = clamp(Number(msg.qty) || 1, 1, char.inventory[idx].qty);
+      const gain = Math.max(1, Math.floor((item?.price || 2) * 0.5)) * qty;
+      char.inventory[idx].qty -= qty;
+      if (char.inventory[idx].qty <= 0) char.inventory.splice(idx, 1);
+      char.zeny += gain;
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      this._send(session.ws, { type: "toast", message: `ขาย ${item?.name || "Item"} ได้รับ ${gain}z` });
+    } else if (msg.action === "warp") {
+      const target = RO_MAPS[msg.value];
+      if (!target) return;
+      this._enterMap(session, msg.value, target.defaultSpawn.x, target.defaultSpawn.y);
+    }
+  }
+
+  _handleWarpEnter(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    const mapInst = this.maps.get(char.map);
+    const warp = mapInst?.warps[msg.warpIndex];
+    if (!warp) return;
+    this._enterMap(session, warp.toMap, warp.toX, warp.toY);
+  }
+
+  _handleChat(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    const now = Date.now();
+    if (now - session.lastChatAt < 250) return;
+    session.lastChatAt = now;
+
+    const text = String(msg.text || "").trim().slice(0, 200);
+    if (!text) return;
+
+    if (text.startsWith("@")) {
+      return this._handleGmCommand(session, text);
+    }
+
+    const channel = msg.channel === "party" ? "party" : msg.channel === "global" ? "global" : "map";
+    const packet = {
+      type: "chat:message",
+      channel,
+      sender: char.name,
+      senderId: char.id,
+      text,
+      ts: now
+    };
+
+    if (channel === "global") {
+      this._broadcastAll(packet);
+    } else if (channel === "party" && char.partyId) {
+      const party = this.parties.get(char.partyId);
+      if (!party) return;
+      for (const [ws, s] of this.clients) {
+        if (s.char && party.memberIds.has(s.char.id)) this._send(ws, packet);
+      }
+    } else {
+      this._broadcastToMap(char.map, packet);
+    }
+  }
+
+  _setMode(newMode, session) {
+    if (![RO_MODES.PRE_RENEWAL, RO_MODES.RENEWAL].includes(newMode)) return;
+    this.mode = newMode;
+    this._broadcastAll({
+      type: "mode:changed",
+      mode: this.mode,
+      by: session?.char?.name || "GM"
+    });
+    for (const [ws, s] of this.clients) {
+      if (s.char) this._send(ws, { type: "char:update", char: this._serializeChar(s.char) });
+    }
+  }
+
+  _handleGmCommand(session, raw) {
+    const char = session.char;
+    if (session.account.gmLevel < 99) {
+      return this._send(session.ws, { type: "chat:message", channel: "system", sender: "System", text: "ไม่มีสิทธิ์ GM (gmLevel < 99)", ts: Date.now() });
+    }
+    const [cmd, ...args] = raw.slice(1).split(/\s+/);
+    const op = cmd.toLowerCase();
+
+    if (op === "heal") {
+      const d = computeDerivedStats(char, this.mode);
+      char.hp = d.maxHp;
+      char.sp = d.maxSp;
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return this._send(session.ws, { type: "toast", message: "GM Heal: ฟื้นฟู HP/SP เต็ม" });
+    }
+    if (op === "zeny") {
+      const amt = clamp(Number(args[0]) || 10000, -1_000_000_000, 1_000_000_000);
+      char.zeny = Math.max(0, char.zeny + amt);
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return this._send(session.ws, { type: "toast", message: `GM Zeny: ${char.zeny.toLocaleString()}z` });
+    }
+    if (op === "lvup" || op === "blvl") {
+      const add = clamp(Number(args[0]) || 1, 1, 99);
+      const maxBase = this.mode === RO_MODES.RENEWAL ? 175 : 99;
+      char.baseLv = clamp(char.baseLv + add, 1, maxBase);
+      char.statPoints += add * 6;
+      const d = computeDerivedStats(char, this.mode);
+      char.maxHp = d.maxHp; char.maxSp = d.maxSp; char.hp = d.maxHp; char.sp = d.maxSp;
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return this._send(session.ws, { type: "toast", message: `Base Lv.${char.baseLv}` });
+    }
+    if (op === "jlvl") {
+      const add = clamp(Number(args[0]) || 1, 1, 60);
+      const cap = RO_JOBS[char.job]?.maxJobLv[this.mode] || 50;
+      char.jobLv = clamp(char.jobLv + add, 1, cap);
+      char.skillPoints += add;
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return this._send(session.ws, { type: "toast", message: `Job Lv.${char.jobLv}` });
+    }
+    if (op === "job" || op === "jobchange") {
+      const job = RO_JOBS[String(args[0] || "").toLowerCase()];
+      if (!job) return this._send(session.ws, { type: "toast", message: "อาชีพที่ใช้ได้: " + Object.keys(RO_JOBS).join(", ") });
+      char.job = job.id;
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+      return this._send(session.ws, { type: "toast", message: `เปลี่ยนอาชีพเป็น ${job.name}` });
+    }
+    if (op === "item") {
+      const id = Number(args[0]);
+      const qty = clamp(Number(args[1]) || 1, 1, 100);
+      if (!this._giveItem(char, id, qty)) {
+        return this._send(session.ws, { type: "toast", message: "ไม่พบ Item ID (เช่น 501, 504, 1116, 1601, 1701)" });
+      }
+      this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
+      return this._send(session.ws, { type: "toast", message: `เสกไอเทม #${id} ×${qty}` });
+    }
+    if (op === "warp" || op === "map") {
+      const mapName = String(args[0] || "prontera").toLowerCase();
+      const wx = args[1] !== undefined ? Number(args[1]) : undefined;
+      const wy = args[2] !== undefined ? Number(args[2]) : undefined;
+      return this._enterMap(session, mapName, wx, wy);
+    }
+    if (op === "spawn" || op === "monster") {
+      const key = String(args[0] || "poring").toLowerCase();
+      const count = clamp(Number(args[1]) || 1, 1, 20);
+      const mapInst = this.maps.get(char.map);
+      if (!RO_MONSTERS[key]) return this._send(session.ws, { type: "toast", message: "มอนสเตอร์: " + Object.keys(RO_MONSTERS).join(", ") });
+      for (let i = 0; i < count; i++) {
+        const mob = this._spawnMonster(mapInst, key, [char.x - 10, char.x + 10, char.y - 10, char.y + 10]);
+        this._broadcastToMap(char.map, {
+          type: "entity:upsert",
+          entity: { id: mob.id, kind: "monster", name: mob.name, sprite: mob.sprite, lv: mob.lv, hp: mob.hp, maxHp: mob.maxHp, x: mob.x, y: mob.y, dir: mob.dir, action: mob.action }
+        });
+      }
+      return this._send(session.ws, { type: "toast", message: `Spawn ${key} ×${count}` });
+    }
+    if (op === "killall") {
+      const mapInst = this.maps.get(char.map);
+      for (const mob of mapInst.monsters.values()) {
+        if (mob.deadUntil <= Date.now()) {
+          mob.deadUntil = Date.now() + 7000;
+          this._broadcastToMap(char.map, { type: "entity:remove", id: mob.id });
+        }
+      }
+      return this._send(session.ws, { type: "toast", message: "กำจัดมอนสเตอร์ทั้งหมดบนแผนที่แล้ว" });
+    }
+    if (op === "mode") {
+      return this._setMode(args[0] === "renewal" ? RO_MODES.RENEWAL : RO_MODES.PRE_RENEWAL, session);
+    }
+    if (op === "announce") {
+      const text = args.join(" ").trim();
+      if (text) this._broadcastAll({ type: "gm:announce", sender: char.name, text });
+      return;
+    }
+    if (op === "who") {
+      const names = [...this.clients.values()].filter(s => s.char).map(s => `${s.char.name} (${s.char.map})`);
+      return this._send(session.ws, { type: "chat:message", channel: "system", sender: "GM", text: `ออนไลน์ ${names.length} คน: ${names.join(", ")}`, ts: Date.now() });
+    }
+  }
+
+  _handlePartyCreate(session, msg) {
+    const char = session.char;
+    if (!char) return;
+    if (char.partyId) return this._send(session.ws, { type: "toast", message: "คุณอยู่ในปาร์ตี้แล้ว" });
+    const party = {
+      id: this._uid("party"),
+      name: String(msg.name || `${char.name}'s Party`).slice(0, 24),
+      leaderId: char.id,
+      memberIds: new Set([char.id])
+    };
+    this.parties.set(party.id, party);
+    char.partyId = party.id;
+    this._syncParty(party);
+  }
+
+  _handlePartyInvite(session, msg) {
+    const char = session.char;
+    if (!char || !char.partyId) return;
+    const party = this.parties.get(char.partyId);
+    if (!party) return;
+    const targetName = String(msg.targetName || "").trim().toLowerCase();
+    const targetSess = [...this.clients.values()].find(s => s.char?.name.toLowerCase() === targetName);
+    if (!targetSess) return this._send(session.ws, { type: "toast", message: "ไม่พบผู้เล่นออนไลน์ชื่อนี้" });
+    targetSess.char.partyId = party.id;
+    party.memberIds.add(targetSess.char.id);
+    this._syncParty(party);
+  }
+
+  _handlePartyLeave(session) {
+    const char = session.char;
+    if (!char || !char.partyId) return;
+    const party = this.parties.get(char.partyId);
+    char.partyId = null;
+    if (party) {
+      party.memberIds.delete(char.id);
+      if (party.memberIds.size === 0) this.parties.delete(party.id);
+      else this._syncParty(party);
+    }
+    this._send(session.ws, { type: "party:update", party: null });
+  }
+
+  _syncParty(party) {
+    const members = [];
+    for (const [, s] of this.clients) {
+      if (s.char && party.memberIds.has(s.char.id)) {
+        members.push({ id: s.char.id, name: s.char.name, job: s.char.job, baseLv: s.char.baseLv, hp: s.char.hp, maxHp: s.char.maxHp, map: s.char.map });
+      }
+    }
+    const payload = { type: "party:update", party: { id: party.id, name: party.name, members } };
+    for (const [ws, s] of this.clients) {
+      if (s.char && party.memberIds.has(s.char.id)) this._send(ws, payload);
+    }
+  }
+
+  _tick(dt) {
+    const now = Date.now();
+    // 1. Update players (movement + auto-attack + warp portals)
+    for (const [ws, session] of this.clients) {
+      const char = session.char;
+      if (!char) continue;
+      const mapInst = this.maps.get(char.map);
+      if (!mapInst) continue;
+
+      if (char.hp <= 0) {
+        char.action = "dead";
+        continue;
+      }
+
+      // Passive HP/SP regen
+      const derived = computeDerivedStats(char, this.mode);
+      if (Math.random() < 0.08 && char.hp < derived.maxHp) {
+        char.hp = Math.min(derived.maxHp, char.hp + Math.max(1, Math.floor(derived.maxHp * 0.02)));
+        this._send(ws, { type: "char:update", char: this._serializeChar(char) });
+      }
+      if (Math.random() < 0.12 && char.sp < derived.maxSp) {
+        char.sp = Math.min(derived.maxSp, char.sp + Math.max(1, Math.floor(derived.maxSp * 0.03)));
+        this._send(ws, { type: "char:update", char: this._serializeChar(char) });
+      }
+
+      // Target chasing / attacking
+      if (session.attackTargetId) {
+        const mob = mapInst.monsters.get(session.attackTargetId);
+        if (!mob || mob.deadUntil > now) {
+          session.attackTargetId = null;
+        } else {
+          const d = dist(char.x, char.y, mob.x, mob.y);
+          if (d <= derived.attackRange + 0.5) {
+            char.targetX = char.x;
+            char.targetY = char.y;
+            if (now >= session.nextAttackAt) {
+              session.nextAttackAt = now + derived.attackDelayMs;
+              char.action = "attack";
+              const { damage, isCrit } = computeDamage({
+                attackerDerived: derived,
+                defenderDef: mob.def,
+                defenderSoftDef: mob.lv,
+                mode: this.mode
+              });
+              this._applyDamageToMob(session, mapInst, mob, damage, isCrit);
+              this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+            }
+          } else {
+            char.targetX = mob.x;
+            char.targetY = mob.y;
+          }
+        }
+      }
+
+      // Move player toward targetX, targetY
+      const dx = char.targetX - char.x;
+      const dy = char.targetY - char.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 0.25) {
+        const moveSpeed = 6.5; // GAT cells / sec
+        const step = Math.min(d, moveSpeed * dt);
+        char.x += (dx / d) * step;
+        char.y += (dy / d) * step;
+        char.dir = computeDir(dx, dy);
+        char.action = "walk";
+        this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+
+        // Check warp portals
+        for (const warp of mapInst.warps) {
+          if (dist(char.x, char.y, warp.x, warp.y) <= warp.radius) {
+            this._enterMap(session, warp.toMap, warp.toX, warp.toY);
+            break;
+          }
+        }
+      } else if (char.action === "walk") {
+        char.action = "idle";
+        this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+      }
+    }
+
+    // 2. Update monsters & drops per active map
+    for (const mapInst of this.maps.values()) {
+      const playersOnMap = [...this.clients.values()].filter(s => s.char && s.char.map === mapInst.name && s.char.hp > 0);
+      if (!playersOnMap.length) continue;
+
+      // Expire old drops
+      for (const [dropId, drop] of mapInst.drops) {
+        if (now >= drop.expiresAt) {
+          mapInst.drops.delete(dropId);
+          this._broadcastToMap(mapInst.name, { type: "entity:remove", id: dropId });
+        }
+      }
+
+      for (const mob of mapInst.monsters.values()) {
+        if (mob.deadUntil > 0) {
+          if (now >= mob.deadUntil) {
+            mob.deadUntil = 0;
+            mob.hp = mob.maxHp;
+            mob.x = mob.spawnX;
+            mob.y = mob.spawnY;
+            mob.targetX = mob.spawnX;
+            mob.targetY = mob.spawnY;
+            mob.action = "idle";
+            this._broadcastToMap(mapInst.name, {
+              type: "entity:upsert",
+              entity: { id: mob.id, kind: "monster", name: mob.name, sprite: mob.sprite, lv: mob.lv, hp: mob.hp, maxHp: mob.maxHp, x: mob.x, y: mob.y, dir: mob.dir, action: mob.action }
+            });
+          }
+          continue;
+        }
+
+        // Aggressive mob target scan
+        if (!mob.targetCharId && mob.aggressive) {
+          for (const s of playersOnMap) {
+            if (dist(mob.x, mob.y, s.char.x, s.char.y) <= 12) {
+              mob.targetCharId = s.char.id;
+              break;
+            }
+          }
+        }
+
+        const targetSess = mob.targetCharId ? playersOnMap.find(s => s.char.id === mob.targetCharId) : null;
+        if (targetSess) {
+          const tc = targetSess.char;
+          const d = dist(mob.x, mob.y, tc.x, tc.y);
+          if (d > 28) {
+            mob.targetCharId = null;
+          } else if (d <= mob.range + 0.5) {
+            mob.targetX = mob.x;
+            mob.targetY = mob.y;
+            if (now >= mob.nextAttackAt) {
+              mob.nextAttackAt = now + 1350;
+              mob.action = "attack";
+              mob.dir = computeDir(tc.x - mob.x, tc.y - mob.y);
+              const td = computeDerivedStats(tc, this.mode);
+              const rawAtk = mob.atk[0] + Math.random() * (mob.atk[1] - mob.atk[0]);
+              const dmg = Math.max(1, Math.round(rawAtk * Math.max(0.2, 1 - td.hardDef / 100) - td.softDef * 0.4));
+              tc.hp = Math.max(0, tc.hp - dmg);
+              this._broadcastToMap(mapInst.name, {
+                type: "combat:event",
+                kind: "damage",
+                sourceId: mob.id,
+                targetId: tc.id,
+                damage: dmg,
+                targetHp: tc.hp,
+                targetMaxHp: tc.maxHp
+              });
+              this._send(targetSess.ws, { type: "char:update", char: this._serializeChar(tc) });
+              if (tc.hp <= 0) {
+                mob.targetCharId = null;
+                this._send(targetSess.ws, { type: "toast", message: "ตัวละครหมดสติ! กำลังกลับไปยังจุด Save Point..." });
+                setTimeout(() => {
+                  if (tc.hp <= 0) {
+                    tc.hp = Math.max(10, Math.floor(tc.maxHp * 0.5));
+                    this._enterMap(targetSess, tc.saveMap || "prontera", tc.saveX || 156, tc.saveY || 184);
+                  }
+                }, 2000);
+              }
+            }
+          } else {
+            mob.targetX = tc.x;
+            mob.targetY = tc.y;
+          }
+        } else if (now >= mob.nextMoveAt) {
+          mob.nextMoveAt = now + 2200 + Math.random() * 4000;
+          const [x0, x1, y0, y1] = mob.area;
+          mob.targetX = clamp(mob.x + (Math.random() * 14 - 7), x0, x1);
+          mob.targetY = clamp(mob.y + (Math.random() * 14 - 7), y0, y1);
+        }
+
+        const dx = mob.targetX - mob.x;
+        const dy = mob.targetY - mob.y;
+        const md = Math.hypot(dx, dy);
+        if (md > 0.25) {
+          const step = Math.min(md, mob.speed * dt);
+          mob.x += (dx / md) * step;
+          mob.y += (dy / md) * step;
+          mob.dir = computeDir(dx, dy);
+          mob.action = "walk";
+          this._broadcastToMap(mapInst.name, {
+            type: "entity:upsert",
+            entity: { id: mob.id, kind: "monster", name: mob.name, sprite: mob.sprite, lv: mob.lv, hp: mob.hp, maxHp: mob.maxHp, x: mob.x, y: mob.y, dir: mob.dir, action: mob.action }
+          });
+        } else if (mob.action === "walk") {
+          mob.action = "idle";
+          this._broadcastToMap(mapInst.name, {
+            type: "entity:upsert",
+            entity: { id: mob.id, kind: "monster", name: mob.name, sprite: mob.sprite, lv: mob.lv, hp: mob.hp, maxHp: mob.maxHp, x: mob.x, y: mob.y, dir: mob.dir, action: mob.action }
+          });
+        }
+      }
+    }
+  }
+}

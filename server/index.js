@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkRathenaDatabase, findRathenaAccount } from "./rathena-db.js";
+import { GameWorldServer } from "./game-world.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -33,14 +34,22 @@ async function supabase(pathname, { token, method = "GET", body, privileged = fa
   }
   return data;
 }
-async function authenticate(req) {
-  const header = req.headers.authorization || "";
-  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
-  if (!token) return null;
+async function authenticateToken(token) {
+  if (!token || !supabaseUrl || !publishableKey) return null;
   try {
     const user = await supabase("/auth/v1/user", { token });
     return user?.id ? { user, token } : null;
   } catch { return null; }
+}
+async function authenticate(req) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+  return authenticateToken(token);
+}
+async function getProfile(userId) {
+  if (!supabaseUrl || !secretKey) return null;
+  const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(userId)}&limit=1`, { privileged: true });
+  return rows?.[0] || null;
 }
 async function readBody(req) {
   let raw = "";
@@ -96,6 +105,51 @@ async function api(req, res, url) {
         return json(res, 200, { friends: rows || [] });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }
+    if (url.pathname === "/api/friends" && req.method === "POST") {
+      try {
+        const input = await readBody(req);
+        if (input.action === "accept" && typeof input.id === "string") {
+          await supabase(`/rest/v1/ro_friend_links?id=eq.${encodeURIComponent(input.id)}&addressee_id=eq.${encodeURIComponent(auth.user.id)}`, {
+            privileged: true,
+            method: "PATCH",
+            body: { status: "accepted", updated_at: new Date().toISOString() }
+          });
+          return json(res, 200, { ok: true });
+        }
+        const addresseeId = typeof input.addressee_id === "string" ? input.addressee_id.trim() : "";
+        if (!addresseeId || addresseeId === auth.user.id) return json(res, 400, { error: "UUID ผู้เล่นไม่ถูกต้อง" });
+        await supabase("/rest/v1/ro_friend_links", {
+          privileged: true,
+          method: "POST",
+          body: { requester_id: auth.user.id, addressee_id: addresseeId, status: "pending" }
+        });
+        return json(res, 200, { ok: true });
+      } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+    }
+    if (url.pathname === "/api/announcements" && req.method === "POST") {
+      try {
+        const gmEmails = (process.env.GM_EMAILS || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+        let isGm = Boolean(auth.user.email && gmEmails.includes(auth.user.email.toLowerCase()));
+        if (!isGm) {
+          const prof = await getProfile(auth.user.id).catch(() => null);
+          if (prof?.rathena_account_id) {
+            const ra = await findRathenaAccount(prof.rathena_account_id).catch(() => null);
+            if (ra && Number(ra.group_id) >= 99) isGm = true;
+          }
+        }
+        if (!isGm) return json(res, 403, { error: "ต้องมีสิทธิ์ GM เพื่อเผยแพร่ประกาศ" });
+        const input = await readBody(req);
+        const title = String(input.title || "").trim().slice(0, 120);
+        const body = String(input.body || "").trim().slice(0, 5000);
+        if (!title || !body) return json(res, 400, { error: "กรุณาระบุหัวข้อและข้อความประกาศ" });
+        await supabase("/rest/v1/ro_announcements", {
+          privileged: true,
+          method: "POST",
+          body: { title, body, created_by: auth.user.id, published: true, published_at: new Date().toISOString() }
+        });
+        return json(res, 200, { ok: true });
+      } catch (error) { return json(res, error.status || 503, { error: error.message }); }
+    }
     if (url.pathname === "/api/presence" && req.method === "POST") {
       try {
         const input = await readBody(req);
@@ -110,7 +164,7 @@ async function api(req, res, url) {
   }
   return json(res, 404, { error: "Not found" });
 }
-const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".ico":"image/x-icon" };
+const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".json":"application/json; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webp":"image/webp", ".woff2":"font/woff2", ".ico":"image/x-icon" };
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -127,4 +181,13 @@ const server = http.createServer(async (req, res) => {
     json(res, 500, { error: "Internal server error" });
   }
 });
-server.listen(port, "0.0.0.0", () => console.log(`Ragnarok Browser Online API listening on :${port}`));
+
+const gameWorld = new GameWorldServer({
+  authenticateToken,
+  supabaseRequest: supabase,
+  findRathenaAccount,
+  getProfile
+});
+gameWorld.attach(server);
+
+server.listen(port, "0.0.0.0", () => console.log(`Ragnarok Browser Online API & WebSocket Gateway listening on :${port}`));

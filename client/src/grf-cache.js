@@ -56,7 +56,23 @@ export async function getCachedArchiveIndex(key) {
   } finally { db.close(); }
 }
 
+async function hasStorageHeadroom(neededBytes) {
+  if (!navigator.storage?.estimate) return true;
+  try {
+    const est = await navigator.storage.estimate();
+    if (!est?.quota) return true;
+    const remaining = est.quota - (est.usage || 0);
+    return remaining > neededBytes + 1024 * 1024;
+  } catch {
+    return true;
+  }
+}
+
 export async function putCachedArchiveIndex(key, metadata) {
+  const estimatedBytes = Math.max(4096, (metadata.entries?.length || 0) * 140);
+  if (!(await hasStorageHeadroom(estimatedBytes))) {
+    return { cached: false, reason: "พื้นที่จัดเก็บเบราว์เซอร์เหลือน้อยเกินไปสำหรับการบันทึก GRF Index" };
+  }
   const db = await openDatabase();
   try {
     const tx = db.transaction(INDEX_STORE, "readwrite");
@@ -72,6 +88,10 @@ export async function putCachedArchiveIndex(key, metadata) {
       entries: metadata.entries.map(entry => ({ ...entry, dataOffset: String(entry.dataOffset) }))
     });
     await transactionDone(tx);
+    return { cached: true };
+  } catch (error) {
+    if (error?.name === "QuotaExceededError") return { cached: false, reason: "พื้นที่จัดเก็บเบราว์เซอร์เต็ม" };
+    throw error;
   } finally { db.close(); }
 }
 
@@ -88,6 +108,9 @@ export async function getCachedAsset(archiveKey, path) {
 export async function putCachedAsset(archiveKey, path, data) {
   const bytes = data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
   if (bytes.byteLength > MAX_CACHED_ASSET_BYTES) return { cached: false, reason: "ไฟล์ใหญ่เกิน 16 MB จึงไม่เก็บลง Cache" };
+  if (!(await hasStorageHeadroom(bytes.byteLength))) {
+    return { cached: false, reason: "พื้นที่จัดเก็บเบราว์เซอร์ไม่เพียงพอสำหรับบันทึก Asset เพิ่ม" };
+  }
   const db = await openDatabase();
   try {
     const tx = db.transaction(ASSET_STORE, "readwrite");

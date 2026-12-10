@@ -1,0 +1,183 @@
+import { extractGrfEntry, normalizeGrfPath, readGrfTable } from "./grf-reader.js";
+import {
+  getCachedArchiveIndex,
+  getCachedAsset,
+  makeArchiveCacheKey,
+  putCachedArchiveIndex,
+  putCachedAsset
+} from "./grf-cache.js";
+
+/**
+ * Multi-GRF Virtual Filesystem (VFS).
+ * Merges official_data.grf + data.grf (data.grf overrides official_data.grf on duplicate paths),
+ * indexes entries in memory + IndexedDB, and extracts assets lazily on demand via File.slice().
+ */
+export class GrfVirtualFileSystem {
+  constructor() {
+    this.archives = []; // [{ key, file, priority, entries, version }]
+    this.pathMap = new Map(); // normalized path -> { archive, entry }
+    this.shortPathMap = new Map(); // normalized path without leading "data/" -> { archive, entry }
+    this.inFlight = new Map(); // cacheKey -> Promise<ArrayBuffer>
+  }
+
+  get mounted() {
+    return this.archives.length > 0;
+  }
+
+  get totalEntries() {
+    return this.pathMap.size;
+  }
+
+  clearMounted() {
+    this.archives = [];
+    this.pathMap.clear();
+    this.shortPathMap.clear();
+    this.inFlight.clear();
+  }
+
+  /**
+   * Mounts one or more GRF File objects.
+   * Priority: data.grf / patch GRFs override official_data.grf.
+   */
+  async mountFiles(files, onProgress) {
+    const list = [...files].filter(Boolean);
+    // Sort so official_data.grf mounts first and data.grf mounts last (higher override priority)
+    list.sort((a, b) => {
+      const aOfficial = /official_data/i.test(a.name) ? 0 : 1;
+      const bOfficial = /official_data/i.test(b.name) ? 0 : 1;
+      return aOfficial - bOfficial;
+    });
+
+    const mountedInfo = [];
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      const key = await makeArchiveCacheKey(file);
+      const existing = this.archives.find(a => a.key === key);
+      if (existing) {
+        mountedInfo.push({ name: file.name, entries: existing.entries.length, fromCache: true });
+        continue;
+      }
+
+      onProgress?.({ file: file.name, index: i + 1, total: list.length, stage: "cache", progress: 0.05, message: `กำลังตรวจ Cache ของ ${file.name}...` });
+      let table = await getCachedArchiveIndex(key).catch(() => null);
+      let fromCache = Boolean(table);
+
+      if (!table) {
+        table = await readGrfTable(file, info => {
+          onProgress?.({ file: file.name, index: i + 1, total: list.length, ...info });
+        });
+        if (table.entries.length <= 500_000) {
+          await putCachedArchiveIndex(key, {
+            fileName: file.name,
+            fileSize: file.size,
+            version: table.version,
+            compressedSize: table.compressedSize,
+            decompressedSize: table.decompressedSize,
+            tableStart: table.tableStart,
+            entries: table.entries
+          }).catch(() => {});
+        }
+      }
+
+      const archive = { key, file, entries: table.entries, version: table.version };
+      this.archives.push(archive);
+      this._indexArchive(archive);
+      mountedInfo.push({ name: file.name, entries: table.entries.length, fromCache, version: table.version });
+    }
+    return mountedInfo;
+  }
+
+  _indexArchive(archive) {
+    for (const entry of archive.entries) {
+      if (!(entry.flags & 0x01)) continue;
+      const norm = normalizeGrfPath(entry.name);
+      this.pathMap.set(norm, { archive, entry });
+      if (norm.startsWith("data/")) {
+        this.shortPathMap.set(norm.slice(5), { archive, entry });
+      }
+      // Also allow looking up by basename for models/textures when unique
+      const slash = norm.lastIndexOf("/");
+      if (slash >= 0) {
+        const sub = norm.slice(slash + 1);
+        if (!this.shortPathMap.has("basename:" + sub)) {
+          this.shortPathMap.set("basename:" + sub, { archive, entry });
+        }
+      }
+    }
+  }
+
+  resolve(path) {
+    const norm = normalizeGrfPath(path);
+    if (!norm) return null;
+    if (this.pathMap.has(norm)) return this.pathMap.get(norm);
+    if (norm.startsWith("data/")) {
+      const short = norm.slice(5);
+      if (this.shortPathMap.has(short)) return this.shortPathMap.get(short);
+    } else {
+      if (this.pathMap.has("data/" + norm)) return this.pathMap.get("data/" + norm);
+      if (this.shortPathMap.has(norm)) return this.shortPathMap.get(norm);
+    }
+    return null;
+  }
+
+  resolveByPrefixAndExtensions(candidates) {
+    for (const candidate of candidates) {
+      const hit = this.resolve(candidate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  findEntries(predicateOrQuery, limit = 100) {
+    const results = [];
+    const query = typeof predicateOrQuery === "string" ? predicateOrQuery.trim().toLowerCase() : null;
+    for (const [, ref] of this.pathMap) {
+      if (query !== null) {
+        if (!ref.entry.name.toLowerCase().includes(query)) continue;
+      } else if (typeof predicateOrQuery === "function") {
+        if (!predicateOrQuery(ref.entry)) continue;
+      }
+      results.push(ref);
+      if (results.length >= limit) break;
+    }
+    return results;
+  }
+
+  listMapBasenames(limit = 500) {
+    const maps = new Set();
+    for (const [norm] of this.pathMap) {
+      const m = norm.match(/^(?:data\/)?([^/]+)\.gat$/i);
+      if (m) {
+        maps.add(m[1]);
+        if (maps.size >= limit) break;
+      }
+    }
+    return [...maps].sort();
+  }
+
+  async readFile(path) {
+    const hit = this.resolve(path);
+    if (!hit) return null;
+    return this.readEntry(hit.archive, hit.entry);
+  }
+
+  async readEntry(archive, entry) {
+    const cacheId = `${archive.key}::${entry.name.toLowerCase()}`;
+    if (this.inFlight.has(cacheId)) return this.inFlight.get(cacheId);
+
+    const task = (async () => {
+      try {
+        const cached = await getCachedAsset(archive.key, entry.name).catch(() => null);
+        if (cached) return cached;
+        const data = await extractGrfEntry(archive.file, entry);
+        putCachedAsset(archive.key, entry.name, data).catch(() => {});
+        return data;
+      } finally {
+        this.inFlight.delete(cacheId);
+      }
+    })();
+
+    this.inFlight.set(cacheId, task);
+    return task;
+  }
+}

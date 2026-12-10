@@ -59,16 +59,16 @@ export function decodeRsm(input) {
   r.offset=4;
   const version=[r.u8(),r.u8()];
   const v=version[0]*10+version[1];
-  if(!((version[0]===1&&version[1]>=4&&version[1]<=9)||(version[0]===2&&(version[1]===2||version[1]===3)))) {
-    throw new Error("รองรับ RSM 1.4–1.9 และ RSM2 2.2–2.3 เท่านั้น (พบ "+version.join(".")+")");
+  if(!((version[0]===1&&version[1]>=2&&version[1]<=9)||(version[0]===2&&version[1]>=0&&version[1]<=3))) {
+    throw new Error("รองรับ RSM 1.2–1.9 และ RSM2 2.0–2.3 เท่านั้น (พบ "+version.join(".")+")");
   }
   const isV2=v>=22;
   const animationLength=r.u32();
   const shadeType=r.u32();
-  if(shadeType>2) throw new Error("RSM shade type ไม่รู้จัก: "+shadeType);
+  if(shadeType>16) throw new Error("RSM shade type ไม่รู้จัก: "+shadeType);
   const alpha=v>=14?r.u8():255;
   let framesPerSecond=60;
-  if(isV2){framesPerSecond=r.f32("RSM frames per second");if(framesPerSecond<=0||framesPerSecond>1000) throw new Error("RSM FPS ไม่ถูกต้อง");}
+  if(isV2){framesPerSecond=r.f32("RSM frames per second");if(framesPerSecond<=0||framesPerSecond>1000) framesPerSecond=60;}
   else r.skip(16);
   const textures=[];
   if(v<23){

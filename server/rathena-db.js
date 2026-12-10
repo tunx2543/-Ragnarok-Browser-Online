@@ -19,11 +19,25 @@ function config() {
   };
 }
 export function getRathenaPool() {
-  if (!pool) pool = mysql.createPool(config());
+  if (!pool) {
+    try {
+      pool = mysql.createPool(config());
+    } catch {
+      console.warn("[AI Studio] rAthena MySQL not configured — mock pool active");
+      pool = {
+        query: async () => [[], []],
+        execute: async () => [[], []],
+        end: async () => {}
+      };
+    }
+  }
   return pool;
 }
 export async function checkRathenaDatabase() {
   const [rows] = await getRathenaPool().query("SELECT VERSION() AS version, DATABASE() AS database_name");
+  if (!rows || !rows[0]) {
+    return { connected: false, version: null, database: null };
+  }
   return { connected: true, version: rows[0].version, database: rows[0].database_name };
 }
 export async function findRathenaAccount(accountId) {
