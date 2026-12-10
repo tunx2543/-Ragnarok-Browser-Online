@@ -86,27 +86,35 @@ export function decodeGnd(input) {
   const cubeCount = width * height;
   const surfaceTextureIds = new Int16Array(surfaceCount);
   const surfaceLightmapIds = new Uint16Array(surfaceCount);
+  const surfaceUvs = new Float32Array(surfaceCount * 8);
+  const surfaceVertexColors = new Uint8Array(surfaceCount * 16);
   for (let i = 0; i < surfaceCount; i++) {
     const p = surfacesOffset + i * 56;
+    for (let j = 0; j < 8; j++) surfaceUvs[i * 8 + j] = finiteFloat(view, p + j * 4, "GND surface UV");
     surfaceTextureIds[i] = view.getInt16(p + 32, true); // -1 is the documented no-texture sentinel.
     surfaceLightmapIds[i] = view.getUint16(p + 36, true);
+    surfaceVertexColors.set(bytes.subarray(p + 40, p + 56), i * 16);
   }
   const topSurfaceIds = new Int32Array(cubeCount);
+  const northSurfaceIds = new Int32Array(cubeCount);
+  const eastSurfaceIds = new Int32Array(cubeCount);
+  const cubeHeights = new Float32Array(cubeCount * 4);
   let validTop = 0, validNorth = 0, validEast = 0, minHeight = Infinity, maxHeight = -Infinity;
   for (let i = 0; i < cubeCount; i++) {
     const p = offset + i * 28;
-    for (let c = 0; c < 4; c++) {
-      const h = finiteFloat(view, p + c * 4, "GND height");
+    for (let j = 0; j < 4; j++) {
+      const h = finiteFloat(view, p + j * 4, "GND height");
+      cubeHeights[i * 4 + j] = h;
       minHeight = Math.min(minHeight, h); maxHeight = Math.max(maxHeight, h);
     }
     const top = view.getInt32(p + 16, true), north = view.getInt32(p + 20, true), east = view.getInt32(p + 24, true);
-    topSurfaceIds[i] = top;
+    topSurfaceIds[i] = top; northSurfaceIds[i] = north; eastSurfaceIds[i] = east;
     if (top >= 0 && top < surfaceCount) validTop++;
     if (north >= 0 && north < surfaceCount) validNorth++;
     if (east >= 0 && east < surfaceCount) validEast++;
   }
   offset += cubeCount * 28;
-  const result = { format: "GND", version, width, height, scale, textureCount, textures, lightmapCount, surfaceCount, cubeCount, validTop, validNorth, validEast, minHeight, maxHeight, surfaceTextureIds, surfaceLightmapIds, topSurfaceIds, trailingBytes: bytes.length - offset };
+  const result = { format: "GND", version, width, height, scale, textureCount, textures, lightmapCount, surfaceCount, cubeCount, validTop, validNorth, validEast, minHeight, maxHeight, surfaceTextureIds, surfaceLightmapIds, surfaceUvs, surfaceVertexColors, topSurfaceIds, northSurfaceIds, eastSurfaceIds, cubeHeights, trailingBytes: bytes.length - offset };
   if (minor === 8) {
     if (offset + 36 > bytes.length) throw new Error("GND 1.8 water configuration ไม่ครบ");
     result.water = readWater(view, offset);
