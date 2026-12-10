@@ -297,32 +297,42 @@ export function renderGrfInspector(container, vfs) {
   let knownAssets = new Map();
   let inventoryReady = false;
   let currentMissing = [];
-  let batchOffset = 0;
+  const downloadedPaths = new Set();
   const batchNumbers = new Map();
 
+  const entryExtension = (entry) => {
+    const match = normalizeGrfPath(entry.name).match(/\.([^.\/]+)$/);
+    return (match?.[1] || "FILE").toUpperCase();
+  };
+
+  const nextBatch = () => {
+    if (!currentMissing.length) return [];
+    const firstType = entryExtension(currentMissing[0].entry);
+    return currentMissing.filter(({ entry }) => entryExtension(entry) === firstType).slice(0, 30);
+  };
+
   const updateDownloadButton = () => {
-    const remaining = Math.max(0, currentMissing.length - batchOffset);
-    batchButton.disabled = !inventoryReady || remaining === 0;
-    const nextBatchType = currentMissing.slice(batchOffset, batchOffset + 30);
-    const extensions = [...new Set(nextBatchType.map(({ entry }) => {
-      const match = normalizeGrfPath(entry.name).match(/\.([^.\/]+)$/);
-      return (match?.[1] || "FILE").toUpperCase();
-    }))];
-    const nextType = extensions.length === 1 ? extensions[0] : "MIXED";
-    const nextNumber = (batchNumbers.get(nextType) || 0) + 1;
-    batchButton.textContent = remaining
-      ? `ดาวน์โหลด ${nextType}-${nextNumber}.zip (${Math.min(30, remaining)} ไฟล์)`
-      : "ไม่มีไฟล์ที่ขาดในผลการค้นหานี้";
+    const subset = nextBatch();
+    const type = subset.length ? entryExtension(subset[0].entry) : "";
+    const nextNumber = type ? (batchNumbers.get(type) || 0) + 1 : 0;
+    batchButton.disabled = !inventoryReady || subset.length === 0;
+    batchButton.textContent = subset.length
+      ? `ดาวน์โหลด ${type}-${nextNumber}.zip (${subset.length} ไฟล์)`
+      : "ไม่มีไฟล์ที่ยังขาดในผลการค้นหานี้";
+    const allMatches = vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER);
     inventoryStatus.textContent = inventoryReady
-      ? `ผลค้นหา ${vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER).length.toLocaleString()} ไฟล์ · มีแล้ว ${Math.max(0, vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER).length - currentMissing.length).toLocaleString()} · ยังไม่มี/ขนาดเปลี่ยน ${currentMissing.length.toLocaleString()} · แสดงรายการที่ยังไม่มีเท่านั้น`
+      ? `ผลค้นหา ${allMatches.length.toLocaleString()} รายการ · ยังขาด ${currentMissing.length.toLocaleString()} · ดาวน์โหลดแล้วในรอบนี้ ${downloadedPaths.size.toLocaleString()} · ข้ามไฟล์ซ้ำตาม Path`
       : "กำลังตรวจสอบคลังถาวร...";
   };
 
   const renderList = () => {
     const q = search.value.trim();
     const matches = vfs.findEntries(q, Number.MAX_SAFE_INTEGER);
+    const uniquePaths = new Set();
     currentMissing = matches.filter(({ entry }) => {
       const path = normalizeGrfPath(entry.name).toLowerCase();
+      if (uniquePaths.has(path) || downloadedPaths.has(path)) return false;
+      uniquePaths.add(path);
       const storedSize = knownAssets.get(path);
       return storedSize === undefined || storedSize !== Number(entry.realSize);
     });
@@ -450,25 +460,27 @@ export function renderGrfInspector(container, vfs) {
   };
 
   batchButton.addEventListener("click", async () => {
-    const subset = currentMissing.slice(batchOffset, batchOffset + 30);
+    const subset = nextBatch();
     if (!subset.length) return;
+    const batchType = entryExtension(subset[0].entry);
     batchButton.disabled = true;
     try {
       const files = [];
+      const pathsInZip = new Set();
       for (let i = 0; i < subset.length; i++) {
-        batchButton.textContent = `กำลังดึง ${i + 1}/${subset.length}...`;
+        batchButton.textContent = `กำลังดึง ${batchType} ${i + 1}/${subset.length}...`;
         const { archive, entry } = subset[i];
+        const path = normalizeGrfPath(entry.name).toLowerCase();
+        if (pathsInZip.has(path)) continue;
+        pathsInZip.add(path);
         files.push({ name: entry.name, data: await vfs.readEntry(archive, entry) });
       }
-      const extensions = [...new Set(subset.map(({ entry }) => {
-        const match = normalizeGrfPath(entry.name).match(/\.([^.\/]+)$/);
-        return (match?.[1] || "FILE").toUpperCase();
-      }))];
-      const batchType = extensions.length === 1 ? extensions[0] : "MIXED";
+      if (!files.length) throw new Error("ชุดนี้ไม่มีไฟล์ใหม่ที่ไม่ซ้ำ");
       const nextNumber = (batchNumbers.get(batchType) || 0) + 1;
       downloadBlob(makeStoredZip(files), `${batchType}-${nextNumber}.zip`);
+      for (const file of files) downloadedPaths.add(normalizeGrfPath(file.name).toLowerCase());
       batchNumbers.set(batchType, nextNumber);
-      batchOffset += subset.length;
+      renderList();
     } catch (err) {
       batchButton.textContent = "ผิดพลาด: " + err.message;
     } finally {
@@ -476,10 +488,7 @@ export function renderGrfInspector(container, vfs) {
     }
   });
 
-  search.addEventListener("input", () => {
-    batchOffset = 0;
-    renderList();
-  });
+  search.addEventListener("input", renderList);
   container.append(summary, search, quick, inventoryStatus, batchButton, list);
   (async () => {
     try {
