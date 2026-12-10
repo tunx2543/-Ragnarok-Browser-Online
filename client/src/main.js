@@ -409,7 +409,6 @@ function renderActFrame(host, act, spr, actionIndex, frameIndex, scale = 2) {
   const action = act.actions[actionIndex], frame = action?.frames[frameIndex];
   if (!frame) throw new Error("ACT frame ที่เลือกไม่มีอยู่");
   const usable = frame.layers.map(layer => ({ layer, sprite: spr.sprites[layer.spriteIndex] })).filter(x => x.sprite);
-  if (!usable.length) throw new Error("ACT frame นี้ไม่มี sprite ที่ตรงกับ SPR");
   let minX = -64, minY = -64, maxX = 64, maxY = 64;
   for (const { layer, sprite } of usable) {
     const w = (layer.width || sprite.width) * Math.abs(layer.scaleX || 1), h = (layer.height || sprite.height) * Math.abs(layer.scaleY || 1);
@@ -428,7 +427,7 @@ function renderActFrame(host, act, spr, actionIndex, frameIndex, scale = 2) {
     if (tint[0] !== 255 || tint[1] !== 255 || tint[2] !== 255 || tint[3] !== 255) {
       const tinted = document.createElement("canvas"); tinted.width = image.width; tinted.height = image.height;
       const tctx = tinted.getContext("2d"); tctx.drawImage(image, 0, 0); tctx.globalCompositeOperation = "source-atop";
-      tctx.fillStyle = "rgba(" + tint[0] + "," + tint[1] + "," + tint[2] + "," + (tint[3] / 255) + ")"; tctx.fillRect(0, 0, tinted.width, tinted.height);
+      tctx.fillStyle = "rgb(" + tint[0] + "," + tint[1] + "," + tint[2] + ")"; tctx.fillRect(0, 0, tinted.width, tinted.height);
       ctx.globalAlpha = tint[3] / 255; ctx.drawImage(tinted, -image.width / 2, -image.height / 2); ctx.globalAlpha = 1;
     } else ctx.drawImage(image, -image.width / 2, -image.height / 2);
     ctx.restore();
