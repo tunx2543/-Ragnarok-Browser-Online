@@ -141,25 +141,34 @@ grfInput.addEventListener("change", async () => {
       const bytes = new Uint8Array(header);
       const signatureBytes = bytes.slice(0, 15);
       const signature = Array.from(signatureBytes, byte => String.fromCharCode(byte)).join("");
+      const eventSignature = Array.from(bytes.slice(0, 13), byte => String.fromCharCode(byte)).join("");
       const hexPreview = Array.from(bytes.slice(0, 46), byte => byte.toString(16).padStart(2, "0")).join(" ");
-      if (signature !== "Master of Magic") {
-        throw new Error(`ไม่พบลายเซ็น GRF ที่ตำแหน่งเริ่มต้น · HEX: ${hexPreview}`);
-      }
       const view = new DataView(header);
-      const tableOffset = view.getUint32(30, true);
-      const seed = view.getUint32(34, true);
-      const scrambledCount = view.getUint32(38, true);
       const version = view.getUint32(42, true);
-      const count = scrambledCount - seed - 7;
       const versionLabel = "0x" + version.toString(16).padStart(3, "0");
-      if (![0x101, 0x102, 0x103, 0x200].includes(version)) {
-        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · พบ header แต่เวอร์ชัน ${versionLabel} ยังไม่อยู่ในรายการที่รู้จัก`;
-        row.dataset.state = "warning";
-      } else if (tableOffset + 46 >= file.size || count < 0) {
-        throw new Error("ค่า offset หรือจำนวนไฟล์ใน header ไม่สมเหตุสมผล");
-      } else {
-        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ประมาณ ${count.toLocaleString()} รายการ · header ผ่าน`;
+
+      // Newer official Ragnarok clients use the GRF 0x300 "Event Horizon"
+      // header and a 64-bit file-table offset instead of the classic 32-bit offset.
+      if (eventSignature === "Event Horizon" && version === 0x300) {
+        const tableOffset = view.getBigUint64(30, true);
+        detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF 0x300 Event Horizon · table offset ${tableOffset.toString()} · ตรวจพบ header แล้ว (ยังไม่ได้อ่านตาราง/แตกไฟล์)`;
         row.dataset.state = "ok";
+      } else if (signature === "Master of Magic") {
+        const tableOffset = view.getUint32(30, true);
+        const seed = view.getUint32(34, true);
+        const scrambledCount = view.getUint32(38, true);
+        const count = scrambledCount - seed - 7;
+        if (![0x101, 0x102, 0x103, 0x200].includes(version)) {
+          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · พบ Master of Magic แต่เวอร์ชัน ${versionLabel} ยังไม่รองรับ`;
+          row.dataset.state = "warning";
+        } else if (tableOffset + 46 >= file.size || count < 0) {
+          throw new Error("ค่า offset หรือจำนวนไฟล์ใน header ไม่สมเหตุสมผล");
+        } else {
+          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ประมาณ ${count.toLocaleString()} รายการ · header ผ่าน`;
+          row.dataset.state = "ok";
+        }
+      } else {
+        throw new Error(`ไม่รู้จักลายเซ็น GRF · HEX: ${hexPreview}`);
       }
     } catch (error) {
       detail.textContent = error.message;
