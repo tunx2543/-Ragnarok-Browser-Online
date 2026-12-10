@@ -241,83 +241,219 @@ async function extractGrfEntry(file, entry) {
 }
 
 function decodeSpr(buffer) {
-  const view = new DataView(buffer); const bytes = new Uint8Array(buffer); let pos = 0;
+  const view = new DataView(buffer), bytes = new Uint8Array(buffer); let pos = 0;
   const need = (count, label) => { if (count < 0 || pos + count > bytes.length) throw new Error("SPR ข้อมูลไม่ครบที่ " + label); };
   need(6, "header");
   if (bytes[0] !== 0x53 || bytes[1] !== 0x50) throw new Error("ไม่ใช่ไฟล์ SPR (ไม่มีลายเซ็น SP)");
-  const version = view.getUint16(2, true); pos = 4;
-  if (![0x0200, 0x0201].includes(version)) throw new Error("SPR เวอร์ชัน 0x" + version.toString(16) + " ยังไม่รองรับ (รองรับ 2.0/2.1)");
-  const palCount = view.getUint16(pos, true); pos += 2;
-  need(2, "จำนวนภาพ RGBA"); const rgbaCount = view.getUint16(pos, true); pos += 2;
-  if (palCount + rgbaCount > 4096) throw new Error("จำนวนภาพใน SPR มากเกินขีดจำกัด");
+  const major = bytes[2], minor = bytes[3], version = major + minor / 10;
+  pos = 4;
+  const indexedCount = view.getUint16(pos, true); pos += 2;
+  const trueColorCount = major >= 2 ? (need(2, "จำนวนภาพ RGBA"), view.getUint16(pos, true)) : 0;
+  if (major >= 2) pos += 2;
+  if (indexedCount + trueColorCount > 8192) throw new Error("จำนวนภาพใน SPR มากเกินขีดจำกัด");
   const sprites = []; let totalPixels = 0;
-  for (let i = 0; i < palCount; i++) {
-    need(4, "palette sprite " + i);
+  for (let i = 0; i < indexedCount; i++) {
+    need(4, "indexed sprite " + i);
     const width = view.getUint16(pos, true), height = view.getUint16(pos + 2, true); pos += 4;
-    if (!width || !height || width > 8192 || height > 8192) throw new Error("ขนาดภาพ SPR ไม่ถูกต้อง");
+    if (width === 0xffff && height === 0xffff) { sprites.push({ width: 1, height: 1, indices: new Uint8Array(1), invalid: true }); continue; }
+    if (!width || !height || width > 8192 || height > 8192) throw new Error("ขนาดภาพ indexed SPR ไม่ถูกต้อง");
     const pixelCount = width * height; totalPixels += pixelCount;
-    if (totalPixels > 32 * 1024 * 1024) throw new Error("ข้อมูลภาพรวมเกิน 32 ล้านพิกเซล");
+    if (totalPixels > 48 * 1024 * 1024) throw new Error("ข้อมูลภาพรวมเกิน 48 ล้านพิกเซล");
     let indices;
-    if (version >= 0x0201) {
-      need(2, "RLE size"); const encodedSize = view.getUint16(pos, true); pos += 2; need(encodedSize, "RLE data");
-      const end = pos + encodedSize; indices = new Uint8Array(pixelCount); let out = 0;
-      while (pos < end && out < pixelCount) {
+    if (major >= 2 && minor >= 1) {
+      need(2, "RLE buffer size"); const encodedSize = view.getUint16(pos, true); pos += 2;
+      need(encodedSize, "RLE buffer"); const end = pos + encodedSize;
+      indices = new Uint8Array(pixelCount); let out = 0;
+      while (pos < end) {
         const value = bytes[pos++];
         if (value === 0) {
-          if (pos >= end) throw new Error("RLE ของ SPR จบกลางชุด");
-          const run = bytes[pos++]; if (!run || out + run > pixelCount) throw new Error("RLE ของ SPR มีจำนวนพิกเซลผิดปกติ");
+          if (pos >= end) throw new Error("RLE SPR จบกลางชุด");
+          const run = bytes[pos++];
+          if (!run || out + run > pixelCount) throw new Error("RLE SPR มีจำนวนพิกเซลผิดปกติ");
           out += run;
-        } else indices[out++] = value;
+        } else {
+          if (out >= pixelCount) throw new Error("RLE SPR มีข้อมูลเกินขนาดภาพ");
+          indices[out++] = value;
+        }
       }
-      if (out !== pixelCount || pos !== end) throw new Error("ขนาด RLE ของ SPR ไม่ตรงกับขนาดภาพ");
+      if (out !== pixelCount) throw new Error("ขนาด RLE SPR ไม่ตรงกับขนาดภาพ");
     } else {
-      need(pixelCount, "palette pixels"); indices = bytes.slice(pos, pos + pixelCount); pos += pixelCount;
+      need(pixelCount, "indexed pixels"); indices = bytes.slice(pos, pos + pixelCount); pos += pixelCount;
     }
     sprites.push({ width, height, indices });
   }
-  for (let i = 0; i < rgbaCount; i++) {
+  for (let i = 0; i < trueColorCount; i++) {
     need(4, "RGBA sprite " + i);
     const width = view.getUint16(pos, true), height = view.getUint16(pos + 2, true); pos += 4;
-    if (!width || !height || width > 8192 || height > 8192) throw new Error("ขนาดภาพ RGBA ไม่ถูกต้อง");
+    if (!width || !height || width > 8192 || height > 8192) throw new Error("ขนาดภาพ RGBA SPR ไม่ถูกต้อง");
     const pixelCount = width * height; totalPixels += pixelCount;
-    if (totalPixels > 32 * 1024 * 1024) throw new Error("ข้อมูลภาพรวมเกิน 32 ล้านพิกเซล");
+    if (totalPixels > 48 * 1024 * 1024) throw new Error("ข้อมูลภาพรวมเกิน 48 ล้านพิกเซล");
     need(pixelCount * 4, "RGBA pixels");
     const abgr = bytes.slice(pos, pos + pixelCount * 4); pos += pixelCount * 4;
     sprites.push({ width, height, abgr });
   }
   need(1024, "palette");
-  const palette = bytes.slice(pos, pos + 1024);
-  return { version, sprites, palette };
+  const palette = bytes.slice(bytes.length - 1024);
+  return { major, minor, version, sprites, palette };
+}
+function sprSpriteCanvas(decoded, spriteIndex) {
+  const sprite = decoded.sprites[spriteIndex];
+  if (!sprite) throw new Error("ACT อ้างถึง SPR index ที่ไม่มีอยู่: " + spriteIndex);
+  const canvas = document.createElement("canvas"); canvas.width = sprite.width; canvas.height = sprite.height;
+  const ctx = canvas.getContext("2d"); const image = ctx.createImageData(sprite.width, sprite.height);
+  if (sprite.indices) {
+    for (let p = 0; p < sprite.indices.length; p++) {
+      const index = sprite.indices[p], color = index * 4, out = p * 4;
+      image.data[out] = decoded.palette[color]; image.data[out + 1] = decoded.palette[color + 1]; image.data[out + 2] = decoded.palette[color + 2];
+      image.data[out + 3] = index === 0 ? 0 : 255;
+    }
+  } else {
+    for (let p = 0; p < sprite.width * sprite.height; p++) {
+      const src = p * 4, out = p * 4;
+      image.data[out] = sprite.abgr[src + 3]; image.data[out + 1] = sprite.abgr[src + 2]; image.data[out + 2] = sprite.abgr[src + 1]; image.data[out + 3] = sprite.abgr[src];
+    }
+  }
+  ctx.putImageData(image, 0, 0); return canvas;
 }
 function renderSprPreview(host, decoded) {
   const tile = 112, cols = 4, count = Math.min(decoded.sprites.length, 24);
-  const rows = Math.ceil(count / cols); const canvas = document.createElement("canvas");
-  canvas.width = cols * tile; canvas.height = rows * tile;
+  const canvas = document.createElement("canvas"); canvas.width = cols * tile; canvas.height = Math.max(1, Math.ceil(count / cols)) * tile;
   canvas.style.cssText = "max-width:100%;height:auto;background:repeating-conic-gradient(#ddd 0% 25%,#fff 0% 50%) 50%/16px 16px;border:1px solid #777;border-radius:8px";
   const ctx = canvas.getContext("2d");
   decoded.sprites.slice(0, count).forEach((sprite, index) => {
-    const image = ctx.createImageData(sprite.width, sprite.height);
-    if (sprite.indices) {
-      for (let p = 0; p < sprite.indices.length; p++) {
-        const color = sprite.indices[p] * 4, out = p * 4;
-        image.data[out] = decoded.palette[color]; image.data[out + 1] = decoded.palette[color + 1]; image.data[out + 2] = decoded.palette[color + 2]; image.data[out + 3] = sprite.indices[p] === 0 ? 0 : 255;
-      }
-    } else {
-      for (let p = 0; p < sprite.width * sprite.height; p++) {
-        const src = p * 4, out = p * 4;
-        image.data[out] = sprite.abgr[src + 3]; image.data[out + 1] = sprite.abgr[src + 2]; image.data[out + 2] = sprite.abgr[src + 1]; image.data[out + 3] = sprite.abgr[src];
-      }
-    }
-    const temp = document.createElement("canvas"); temp.width = sprite.width; temp.height = sprite.height;
-    temp.getContext("2d").putImageData(image, 0, 0);
-    const scale = Math.min((tile - 12) / sprite.width, (tile - 24) / sprite.height, 1);
+    const temp = sprSpriteCanvas(decoded, index), scale = Math.min((tile - 12) / sprite.width, (tile - 24) / sprite.height, 1);
     const w = sprite.width * scale, h = sprite.height * scale;
-    const x = (index % cols) * tile + (tile - w) / 2, y = Math.floor(index / cols) * tile + 4 + (tile - 20 - h) / 2;
-    ctx.drawImage(temp, x, y, w, h);
+    ctx.drawImage(temp, (index % cols) * tile + (tile - w) / 2, Math.floor(index / cols) * tile + 4 + (tile - 20 - h) / 2, w, h);
     ctx.fillStyle = "#222"; ctx.font = "11px sans-serif"; ctx.textAlign = "center"; ctx.fillText("#" + index + " " + sprite.width + "×" + sprite.height, (index % cols) * tile + tile / 2, Math.floor(index / cols) * tile + tile - 5);
   });
   host.replaceChildren(canvas);
-  const note = document.createElement("small"); note.textContent = "SPR " + (decoded.version >> 8) + "." + (decoded.version & 255) + " · " + decoded.sprites.length + " ภาพ" + (decoded.sprites.length > count ? " · แสดง " + count + " ภาพแรก" : "");
+  const note = document.createElement("small"); note.textContent = "SPR " + decoded.major + "." + decoded.minor + " · " + decoded.sprites.length + " ภาพ" + (decoded.sprites.length > count ? " · แสดง " + count + " ภาพแรก" : "");
+  host.prepend(note);
+}
+function decodeAct(buffer) {
+  const bytes = new Uint8Array(buffer), view = new DataView(buffer); let pos = 0;
+  const need = (count, label) => { if (count < 0 || pos + count > bytes.length) throw new Error("ACT ข้อมูลไม่ครบที่ " + label); };
+  need(16, "header");
+  if (bytes[0] !== 0x41 || bytes[1] !== 0x43) throw new Error("ไม่ใช่ไฟล์ ACT (ไม่มีลายเซ็น AC)");
+  const versionMinor = bytes[2], versionMajor = bytes[3], version = versionMajor * 256 + versionMinor;
+  if (![0x0200,0x0201,0x0203,0x0204,0x0205].includes(version)) throw new Error("ACT เวอร์ชัน 0x" + version.toString(16) + " ยังไม่รองรับ");
+  pos = 4; const actionCount = view.getUint16(pos, true); pos += 2 + 10;
+  if (!actionCount || actionCount > 1024) throw new Error("จำนวน ACT actions ไม่ถูกต้อง");
+  const actions = []; let totalFrames = 0;
+  const layerBytes = version >= 0x0205 ? 44 : version >= 0x0204 ? 40 : 32;
+  for (let a = 0; a < actionCount; a++) {
+    need(4, "action frame count"); const frameCount = view.getUint32(pos, true); pos += 4;
+    if (!frameCount || frameCount > 10000 || totalFrames + frameCount > 50000) throw new Error("จำนวน ACT frames เกินขีดจำกัด");
+    const frames = [];
+    for (let f = 0; f < frameCount; f++) {
+      need(36, "frame header"); pos += 32;
+      const layerCount = view.getUint32(pos, true); pos += 4;
+      if (layerCount > 256) throw new Error("จำนวน sprite layers ใน ACT frame มากเกินไป");
+      const layers = [];
+      for (let l = 0; l < layerCount; l++) {
+        need(layerBytes, "sprite layer");
+        const x = view.getInt32(pos, true), y = view.getInt32(pos + 4, true), spriteIndex = view.getInt32(pos + 8, true), flags = view.getInt32(pos + 12, true);
+        const color = [bytes[pos + 16], bytes[pos + 17], bytes[pos + 18], bytes[pos + 19]];
+        let scaleX, scaleY, rotation, imageType, width = 0, height = 0;
+        if (version >= 0x0205) {
+          scaleX = view.getFloat32(pos + 20, true); scaleY = view.getFloat32(pos + 24, true);
+          rotation = view.getInt32(pos + 28, true); imageType = view.getInt32(pos + 32, true);
+          width = view.getInt32(pos + 36, true); height = view.getInt32(pos + 40, true);
+        } else if (version >= 0x0204) {
+          const scale = view.getFloat32(pos + 20, true);
+          scaleX = scale * view.getFloat32(pos + 24, true); scaleY = scale * view.getFloat32(pos + 28, true);
+          rotation = view.getInt32(pos + 32, true); imageType = view.getInt32(pos + 36, true);
+        } else {
+          scaleX = scaleY = view.getFloat32(pos + 20, true);
+          rotation = view.getInt32(pos + 24, true); imageType = view.getInt32(pos + 28, true);
+        }
+        layers.push({ x, y, spriteIndex, flags, color, scaleX, scaleY, rotation, imageType, width, height });
+        pos += layerBytes;
+      }
+      need(4, "frame event"); const eventId = view.getInt32(pos, true); pos += 4;
+      const anchors = [];
+      if (version >= 0x0203) {
+        need(4, "anchor count"); const anchorCount = view.getInt32(pos, true); pos += 4;
+        if (anchorCount < 0 || anchorCount > 64) throw new Error("จำนวน ACT anchors ไม่ถูกต้อง");
+        need(anchorCount * 16, "anchors");
+        for (let k = 0; k < anchorCount; k++) {
+          const x = view.getInt32(pos + 4, true), y = view.getInt32(pos + 8, true), attr = view.getInt32(pos + 12, true);
+          anchors.push({ x, y, attr }); pos += 16;
+        }
+      }
+      frames.push({ layers, eventId, anchors });
+    }
+    totalFrames += frameCount; actions.push({ frames, interval: 0.1 });
+  }
+  const events = [];
+  if (version >= 0x0201) {
+    need(4, "event count"); const eventCount = view.getInt32(pos, true); pos += 4;
+    if (eventCount < 0 || eventCount > 10000) throw new Error("จำนวน ACT events ไม่ถูกต้อง");
+    need(eventCount * 40, "event names");
+    for (let i = 0; i < eventCount; i++) {
+      const raw = bytes.subarray(pos, pos + 40); const zero = raw.indexOf(0);
+      events.push(new TextDecoder().decode(raw.subarray(0, zero < 0 ? 40 : zero))); pos += 40;
+    }
+  }
+  if (version >= 0x0203) {
+    need(actionCount * 4, "frame intervals");
+    for (let i = 0; i < actionCount; i++) {
+      const interval = view.getFloat32(pos, true); pos += 4;
+      actions[i].interval = Number.isFinite(interval) && interval > 0 ? interval : 0.1;
+    }
+  }
+  return { version, actions, events, bytesRead: pos };
+}
+function renderActFrame(host, act, spr, actionIndex, frameIndex, scale = 2) {
+  const action = act.actions[actionIndex], frame = action?.frames[frameIndex];
+  if (!frame) throw new Error("ACT frame ที่เลือกไม่มีอยู่");
+  const usable = frame.layers.map(layer => ({ layer, sprite: spr.sprites[layer.spriteIndex] })).filter(x => x.sprite);
+  if (!usable.length) throw new Error("ACT frame นี้ไม่มี sprite ที่ตรงกับ SPR");
+  let minX = -64, minY = -64, maxX = 64, maxY = 64;
+  for (const { layer, sprite } of usable) {
+    const w = (layer.width || sprite.width) * Math.abs(layer.scaleX || 1), h = (layer.height || sprite.height) * Math.abs(layer.scaleY || 1);
+    minX = Math.min(minX, layer.x - w / 2 - 16); minY = Math.min(minY, layer.y - h / 2 - 16);
+    maxX = Math.max(maxX, layer.x + w / 2 + 16); maxY = Math.max(maxY, layer.y + h / 2 + 16);
+  }
+  const width = Math.min(1024, Math.max(128, Math.ceil((maxX - minX) * scale))), height = Math.min(1024, Math.max(128, Math.ceil((maxY - minY) * scale)));
+  const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
+  canvas.style.cssText = "max-width:100%;height:auto;background:repeating-conic-gradient(#ddd 0% 25%,#fff 0% 50%) 50%/16px 16px;border:1px solid #777;border-radius:8px";
+  const ctx = canvas.getContext("2d"); ctx.save(); ctx.translate(-minX * scale, -minY * scale); ctx.scale(scale, scale);
+  for (const { layer, sprite } of usable) {
+    const image = sprSpriteCanvas(spr, layer.spriteIndex);
+    ctx.save(); ctx.translate(layer.x, layer.y); ctx.rotate((layer.rotation || 0) * Math.PI / 180);
+    ctx.scale((layer.scaleX || 1) * ((layer.flags & 1) ? -1 : 1), layer.scaleY || 1);
+    const tint = layer.color;
+    if (tint[0] !== 255 || tint[1] !== 255 || tint[2] !== 255 || tint[3] !== 255) {
+      const tinted = document.createElement("canvas"); tinted.width = image.width; tinted.height = image.height;
+      const tctx = tinted.getContext("2d"); tctx.drawImage(image, 0, 0); tctx.globalCompositeOperation = "source-atop";
+      tctx.fillStyle = "rgba(" + tint[0] + "," + tint[1] + "," + tint[2] + "," + (tint[3] / 255) + ")"; tctx.fillRect(0, 0, tinted.width, tinted.height);
+      ctx.globalAlpha = tint[3] / 255; ctx.drawImage(tinted, -image.width / 2, -image.height / 2); ctx.globalAlpha = 1;
+    } else ctx.drawImage(image, -image.width / 2, -image.height / 2);
+    ctx.restore();
+  }
+  ctx.restore(); host.replaceChildren(canvas);
+  const info = document.createElement("small"); info.textContent = "Action " + (actionIndex + 1) + " · Frame " + (frameIndex + 1) + "/" + action.frames.length + " · " + frame.layers.length + " layers";
+  host.prepend(info);
+}
+function renderActPreview(host, act, spr) {
+  let actionIndex = 0, frameIndex = 0;
+  const controls = document.createElement("div"); controls.className = "grf-quick-filters";
+  const actionSelect = document.createElement("select");
+  act.actions.forEach((action, i) => { const option = document.createElement("option"); option.value = i; option.textContent = "Action " + (i + 1) + " (" + action.frames.length + " frames)"; actionSelect.append(option); });
+  const frameSelect = document.createElement("select");
+  const draw = () => {
+    const action = act.actions[actionIndex]; frameSelect.replaceChildren();
+    action.frames.forEach((_, i) => { const option = document.createElement("option"); option.value = i; option.textContent = "Frame " + (i + 1); frameSelect.append(option); });
+    frameIndex = Math.min(frameIndex, action.frames.length - 1); frameSelect.value = frameIndex;
+    renderActFrame(view, act, spr, actionIndex, frameIndex);
+  };
+  const view = document.createElement("div"); view.className = "grf-spr-preview";
+  actionSelect.addEventListener("change", () => { actionIndex = Number(actionSelect.value); frameIndex = 0; draw(); });
+  frameSelect.addEventListener("change", () => { frameIndex = Number(frameSelect.value); renderActFrame(view, act, spr, actionIndex, frameIndex); });
+  controls.append(actionSelect, frameSelect);
+  host.replaceChildren(controls, view); draw();
+  const note = document.createElement("small"); note.textContent = "ACT " + (act.version >> 8) + "." + (act.version & 255) + " · " + act.actions.length + " actions · " + act.events.length + " events";
   host.prepend(note);
 }
 function safeDownloadName(path) {
