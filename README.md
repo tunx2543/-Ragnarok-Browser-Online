@@ -24,7 +24,7 @@ The browser asset explorer reads the selected GRF files locally; the archive is 
 - A combined map action on a GAT entry pairs same-basename GND and RSW files from the same selected GRF.
 
 Important limitations:
-- Legacy GRF entry encryption flags (MIXCRYPT and header-DES) are decoded with the rAthena-compatible transform before zlib extraction. Newer client-specific Gravity encryption/GSF keys and LZMA-compressed entries are not yet supported.
+- Legacy GRF entry encryption flags (MIXCRYPT and DES) use the fixed permutation decoder documented by libgrf/fstool and used by rAthena before zlib extraction. Newer client-specific Gravity encryption/GSF keys and LZMA-compressed entries are not yet supported. The legacy cipher is covered by synthetic block-schedule regression tests; extraction from the user's actual GRF is still unverified.
 - The GND overview is a surface/texture-index visualization, not the original textured 3D ground render; diffuse textures, UV rendering, and lightmaps still need to be connected.
 - RSW 2.2+ build-header variants are reported as unsupported by the current scene-object decoder.
 - These tools inspect original assets; they do not yet create a playable game scene or connect the client to rAthena.
