@@ -1,5 +1,5 @@
 import { extractGrfEntry, normalizeGrfPath, readGrfTable } from "./grf-reader.js";
-import { downloadRoAsset } from "./ro-asset-library.js";
+import { downloadRoAsset, readTigrisRange } from "./ro-asset-library.js";
 import {
   getCachedArchiveIndex,
   getCachedAsset,
@@ -26,7 +26,7 @@ export class GrfVirtualFileSystem {
   }
 
   get localArchives() {
-    return this.archives.filter(a => a.kind !== "remote");
+    return this.archives.filter(a => a.kind !== "remote" && a.kind !== "remote-grf");
   }
 
   get hasLocalGrf() {
@@ -108,6 +108,34 @@ export class GrfVirtualFileSystem {
     this.archives.unshift(archive);
     this._rebuildIndex();
     return archive.entries.length;
+  }
+
+
+  /**
+   * Mount a private Tigris GRF by byte ranges. It never downloads the full archive.
+   */
+  async mountRemoteGrf(key, size, onProgress) {
+    const cleanKey = String(key || "");
+    const fileSize = Number(size);
+    if (!cleanKey.startsWith("archives/") || !Number.isSafeInteger(fileSize) || fileSize < 46) {
+      throw new Error("Tigris GRF object key หรือขนาดไฟล์ไม่ถูกต้อง");
+    }
+    const cacheKey = `tigris-grf:${cleanKey}`;
+    this.archives = this.archives.filter(item => item.key !== cacheKey);
+    const file = {
+      name: cleanKey.split("/").pop(), size: fileSize, lastModified: 0,
+      slice(start = 0, end = fileSize) {
+        const from = Math.max(0, Number(start) || 0);
+        const to = Math.min(fileSize, Number(end) || fileSize);
+        return { arrayBuffer: () => readTigrisRange(cleanKey, from, to) };
+      }
+    };
+    const table = await readGrfTable(file, onProgress);
+    const archive = { key: cacheKey, kind: "remote-grf", file, entries: table.entries, version: table.version };
+    const firstLocal = this.archives.findIndex(item => item.kind !== "remote" && item.kind !== "remote-grf");
+    this.archives.splice(firstLocal < 0 ? this.archives.length : firstLocal, 0, archive);
+    this._rebuildIndex();
+    return { name: file.name, entries: table.entries.length, version: table.version, remote: true };
   }
 
   _rebuildIndex() {
