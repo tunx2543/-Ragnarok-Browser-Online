@@ -28,8 +28,11 @@ function makeGnd17() {
   putU32(view, 16, 0); putU32(view, 20, 80);
   putU32(view, 24, 0); // lightmap slices
   putU32(view, 28, 1); // surface count
-  view.setInt16(64, 0, true); // surface texture id at surface offset 32
-  for (let corner = 0; corner < 4; corner++) putF32(view, 88 + corner * 4, 0);
+  [0, 1, 0, 1, 0, 0, 1, 1].forEach((uv, i) => putF32(view, 32 + i * 4, uv));
+  view.setInt16(64, 0, true); // surface texture ID
+  view.setUint16(68, 0, true); // lightmap slice ID
+  for (let i = 0; i < 16; i++) bytes[72 + i] = 255;
+  [1, 2, 3, 4].forEach((height, i) => putF32(view, 88 + i * 4, height));
   view.setInt32(104, 0, true); view.setInt32(108, -1, true); view.setInt32(112, -1, true);
   return bytes;
 }
@@ -54,11 +57,15 @@ test("GAT 1.3 reads walkable, blocked, cliff and water tiles", () => {
   assert.deepEqual(map.counts, { walkable: 1, blocked: 1, cliff: 1, water: 1, other: 0 });
 });
 
-test("GND 1.7 reads a ground cube and surface texture reference", () => {
+test("GND 1.7 reads cube heights, surface UVs, colors and texture references", () => {
   const map = decodeGnd(makeGnd17());
   assert.equal(map.cubeCount, 1);
   assert.equal(map.validTop, 1);
-  assert.equal(map.surfaceTextureIds[0], 0);\n  assert.deepEqual(Array.from(map.surfaceUvs), [0,1,0,1,0,0,1,1]);\n  assert.deepEqual(Array.from(map.cubeHeights), [1,2,3,4]);\n  assert.equal(map.northSurfaceIds[0], -1);\n  assert.equal(map.surfaceVertexColors[0], 255);
+  assert.equal(map.surfaceTextureIds[0], 0);
+  assert.deepEqual(Array.from(map.surfaceUvs), [0, 1, 0, 1, 0, 0, 1, 1]);
+  assert.deepEqual(Array.from(map.cubeHeights), [1, 2, 3, 4]);
+  assert.equal(map.northSurfaceIds[0], -1);
+  assert.equal(map.surfaceVertexColors[0], 255);
 });
 
 test("RSW 2.1 reads an animated model name and world position", () => {
@@ -68,28 +75,26 @@ test("RSW 2.1 reads an animated model name and world position", () => {
   assert.deepEqual(map.objects[0].position, [10, 20, 30]);
 });
 
+test("TGA 24-bit true-color decoder converts BGR pixels to RGBA", () => {
+  const bytes = new Uint8Array(18 + 6);
+  bytes[2] = 2; bytes[12] = 2; bytes[14] = 1; bytes[16] = 24;
+  bytes.set([0, 0, 255, 0, 255, 0], 18);
+  const image = decodeTga(bytes);
+  assert.equal(image.width, 2);
+  assert.equal(image.height, 1);
+  assert.deepEqual(Array.from(image.data), [255, 0, 0, 255, 0, 255, 0, 255]);
+});
+
+test("TGA RLE decoder respects top-origin image rows", () => {
+  const bytes = new Uint8Array(18 + 4);
+  bytes[2] = 10; bytes[12] = 1; bytes[14] = 1; bytes[16] = 24; bytes[17] = 0x20;
+  bytes.set([0x80, 0, 0, 255], 18);
+  const image = decodeTga(bytes);
+  assert.deepEqual(Array.from(image.data), [255, 0, 0, 255]);
+});
+
 test("map parsers reject unrelated or truncated data", () => {
   assert.throws(() => decodeGat(new Uint8Array(16)), /GAT header/);
   assert.throws(() => decodeGnd(new Uint8Array(24)), /GND header/);
   assert.throws(() => decodeRsw(new Uint8Array(8)), /RSW header/);
-});
-
-test("TGA 24-bit true-color decoder converts BGR pixels to RGBA", () => {
-  const bytes = new Uint8Array(18 + 6);
-  bytes[2] = 2; // uncompressed true-color
-  bytes[12] = 2; bytes[14] = 1; bytes[16] = 24;
-  bytes.set([0,0,255, 0,255,0], 18); // red, green in BGR byte order
-  const image = decodeTga(bytes);
-  assert.equal(image.width, 2);
-  assert.equal(image.height, 1);
-  assert.deepEqual(Array.from(image.data), [255,0,0,255, 0,255,0,255]);
-});
-
-test("TGA RLE decoder respects top-origin image rows", () => {
-  const bytes = new Uint8Array(18 + 5);
-  bytes[2] = 10; // RLE true-color
-  bytes[12] = 1; bytes[14] = 1; bytes[16] = 24; bytes[17] = 0x20;
-  bytes.set([0x80, 0, 0, 255], 18); // one red RLE pixel
-  const image = decodeTga(bytes);
-  assert.deepEqual(Array.from(image.data), [255,0,0,255]);
 });
