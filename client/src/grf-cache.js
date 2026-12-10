@@ -66,6 +66,9 @@ export async function putCachedArchiveIndex(key, metadata) {
       fileName: metadata.fileName,
       fileSize: metadata.fileSize,
       version: metadata.version,
+      compressedSize: metadata.compressedSize,
+      decompressedSize: metadata.decompressedSize,
+      tableStart: metadata.tableStart,
       entries: metadata.entries.map(entry => ({ ...entry, dataOffset: String(entry.dataOffset) }))
     });
     await transactionDone(tx);
