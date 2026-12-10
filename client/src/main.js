@@ -1,6 +1,6 @@
 import "./style.css";
 import { supabase, supabaseReady } from "./supabase.js";
-import { decodeGat, decodeGnd, decodeRsw, renderGatPreview, renderGndPreview } from "./ro-map-assets.js";
+import { decodeGat, decodeGnd, decodeRsw, decodeTga, renderGatPreview, renderGndPreview } from "./ro-map-assets.js";
 import { decodeGrfEntryPayload } from "./grf-crypto.js";
 
 const app = document.querySelector("#app");
@@ -506,6 +506,53 @@ function makeStoredZip(files) {
   return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
 }
 function downloadBlob(blob, filename) { const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
+function normalizeGrfAssetPath(value) {
+  return String(value || "").replace(/\\\\/g, "/").replace(/^\\/+/, "").toLowerCase();
+}
+async function loadGndTexturePixels(file, entries, gnd) {
+  const used = new Set();
+  for (const surface of gnd.topSurfaceIds) {
+    if (surface >= 0 && surface < gnd.surfaceTextureIds.length) {
+      const textureId = gnd.surfaceTextureIds[surface];
+      if (textureId >= 0 && textureId < gnd.textures.length) used.add(textureId);
+    }
+  }
+  const byPath = new Map();
+  for (const entry of entries) {
+    const path = normalizeGrfAssetPath(entry.name);
+    byPath.set(path, entry);
+    const slash = path.indexOf("/");
+    if (slash >= 0 && !byPath.has(path.slice(slash + 1))) byPath.set(path.slice(slash + 1), entry);
+  }
+  const pixels = new Map(), missing = [];
+  for (const textureId of [...used].slice(0, 192)) {
+    const path = normalizeGrfAssetPath(gnd.textures[textureId]);
+    const entry = byPath.get(path) || byPath.get("data/" + path) || (path.startsWith("data/") ? byPath.get(path.slice(5)) : null);
+    if (!entry || !(entry.flags & 0x01) || entry.realSize > 32 * 1024 * 1024) { missing.push(gnd.textures[textureId]); continue; }
+    try {
+      const raw = await extractGrfEntry(file, entry);
+      let decoded;
+      if (entry.name.toLowerCase().endsWith(".tga")) {
+        decoded = decodeTga(raw);
+      } else {
+        const bitmap = await createImageBitmap(new Blob([raw]));
+        if (bitmap.width > 4096 || bitmap.height > 4096 || bitmap.width * bitmap.height > 16_777_216) {
+          bitmap.close(); throw new Error("texture ใหญ่เกินขอบเขต");
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width; canvas.height = bitmap.height;
+        const context = canvas.getContext("2d", { willReadFrequently: true });
+        context.drawImage(bitmap, 0, 0); bitmap.close();
+        const image = context.getImageData(0, 0, canvas.width, canvas.height);
+        decoded = { width: canvas.width, height: canvas.height, data: image.data };
+      }
+      pixels.set(textureId, decoded);
+    } catch (error) {
+      missing.push(gnd.textures[textureId] + " (" + error.message + ")");
+    }
+  }
+  return { pixels, loaded: pixels.size, missing, total: used.size };
+}
 function addMapAssetPreview(item, entry, file, meta, entries) {
   const ext = entry.name.split(".").pop().toLowerCase();
   if (!["gat", "gnd", "rsw"].includes(ext)) return;
@@ -526,11 +573,13 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
         host.prepend(stats);
         const legend = document.createElement("small"); legend.textContent = "สีเขียว = เดินได้ · แดง = สิ่งกีดขวาง · เหลือง = หน้าผา · น้ำเงิน = น้ำ · เทา = ประเภทอื่น"; host.append(legend);
       } else if (ext === "gnd") {
-        const map = decodeGnd(raw); renderGndPreview(host, map);
+        const map = decodeGnd(raw);
+        const textureResult = await loadGndTexturePixels(file, entries, map);
+        renderGndPreview(host, map, textureResult.pixels);
         const stats = document.createElement("p");
-        stats.textContent = `GND ${map.version} · ${map.width} × ${map.height} ground cubes · textures ${map.textureCount} · lightmaps ${map.lightmapCount} · surfaces ${map.surfaceCount} · valid top faces ${map.validTop.toLocaleString()}`;
+        stats.textContent = `GND ${map.version} · ${map.width} × ${map.height} ground cubes · diffuse textures ${textureResult.loaded}/${textureResult.total} · lightmaps ${map.lightmapCount} · surfaces ${map.surfaceCount}`;
         const list = document.createElement("small"); list.textContent = "Texture paths: " + (map.textures.slice(0, 12).join(" · ") || "ไม่มี") + (map.textures.length > 12 ? " · ..." : "");
-        const note = document.createElement("small"); note.textContent = "ภาพนี้แสดงตำแหน่ง surface/texture index ยังไม่ใช่ภาพพื้นผิวจริงจาก TGA/BMP และ lightmap";
+        const note = document.createElement("small"); note.textContent = textureResult.missing.length ? "ยังไม่พบ/อ่านไม่ได้: " + textureResult.missing.slice(0, 8).join(" · ") : "ใช้ diffuse texture ต้นฉบับและ UV จาก GRF แล้ว (ยังไม่ผสม lightmap/แสดงผนัง 3D)";
         host.prepend(stats); host.append(list, note);
       } else {
         const map = decodeRsw(raw);
@@ -585,10 +634,11 @@ function addMapAssetPreview(item, entry, file, meta, entries) {
         const gatInfo = document.createElement("small"); gatInfo.textContent = "GAT collision / walkability layer"; gatHost.append(gatInfo); combinedHost.append(gatHost);
         if (decoded.gnd) {
           const gnd = decodeGnd(decoded.gnd);
+          const textureResult = await loadGndTexturePixels(file, entries, gnd);
           const gndHost = document.createElement("div"); gndHost.className = "grf-map-layer";
-          renderGndPreview(gndHost, gnd);
+          renderGndPreview(gndHost, gnd, textureResult.pixels);
           const ratio = document.createElement("small");
-          ratio.textContent = `GND ${gnd.width}×${gnd.height} cubes · GAT/GND ratio ${(gat.width / gnd.width).toFixed(2)} : ${(gat.height / gnd.height).toFixed(2)} · ${gnd.textures.length} texture paths`;
+          ratio.textContent = `GND ${gnd.width}×${gnd.height} cubes · GAT/GND ratio ${(gat.width / gnd.width).toFixed(2)} : ${(gat.height / gnd.height).toFixed(2)} · original diffuse textures ${textureResult.loaded}/${textureResult.total}`;
           gndHost.append(ratio); combinedHost.append(gndHost);
           if (gat.width !== gnd.width * 2 || gat.height !== gnd.height * 2) {
             const mismatch = document.createElement("small"); mismatch.textContent = "คำเตือน: สัดส่วน GAT/GND ไม่ใช่ 2:1 ตามโครงสร้างแผนที่ทั่วไป"; combinedHost.append(mismatch);
