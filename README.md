@@ -19,13 +19,13 @@ The browser asset explorer reads the selected GRF files locally; the archive is 
 - GRF file table readers: Event Horizon 0x300 and classic 0x200.
 - SPR previews: indexed/RLE and RGBA sprite data; ACT previews pair an ACT file with a same-path SPR.
 - GAT navigation preview: versions 1.2 and 1.3, with walkable, blocked, cliff, and water tile classification.
-- GND inspection: versions 1.7–1.9, ground cube dimensions, surface references, texture paths, lightmap counts, and a surface-index overview.
+- GND inspection: versions 1.7–1.9, ground cube heights, surface IDs, UV coordinates, vertex colors, texture paths, and lightmap references. The browser can match diffuse textures from the same GRF, decode TGA (including RLE) or browser-supported image formats, and render a textured top-down terrain preview.
 - RSW scene inspection: versions 1.9 and 2.1, including model placements, dynamic lights, audio sources, and particle emitters.
 - A combined map action on a GAT entry pairs same-basename GND and RSW files from the same selected GRF.
 
 Important limitations:
 - Legacy GRF entry encryption flags (MIXCRYPT and DES) use the fixed permutation decoder documented by libgrf/fstool and used by rAthena before zlib extraction. Newer client-specific Gravity encryption/GSF keys and LZMA-compressed entries are not yet supported. The legacy cipher is covered by synthetic block-schedule regression tests; extraction from the user's actual GRF is still unverified.
-- The GND overview is a surface/texture-index visualization, not the original textured 3D ground render; diffuse textures, UV rendering, and lightmaps still need to be connected.
+- The GND preview is a top-down 2D approximation using original diffuse textures and UVs when the matching files are present. Lightmaps, wall geometry, perspective, and full 3D scene rendering are not yet implemented.
 - RSW 2.2+ build-header variants are reported as unsupported by the current scene-object decoder.
 - These tools inspect original assets; they do not yet create a playable game scene or connect the client to rAthena.
 
