@@ -1,0 +1,75 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { decodeGat, decodeGnd, decodeRsw } from "../client/src/ro-map-assets.js";
+
+const putText = (bytes, offset, value, length) => {
+  for (let i = 0; i < Math.min(value.length, length); i++) bytes[offset + i] = value.charCodeAt(i);
+};
+const putU32 = (view, offset, value) => view.setUint32(offset, value, true);
+const putF32 = (view, offset, value) => view.setFloat32(offset, value, true);
+
+function makeGat13() {
+  const bytes = new Uint8Array(14 + 4 * 20);
+  putText(bytes, 0, "GRAT", 4); bytes[4] = 1; bytes[5] = 3;
+  const view = new DataView(bytes.buffer);
+  putU32(view, 6, 2); putU32(view, 10, 2);
+  [0, 1, 5, 0x81].forEach((type, i) => {
+    for (let corner = 0; corner < 4; corner++) putF32(view, 14 + i * 20 + corner * 4, i + corner / 10);
+    putU32(view, 14 + i * 20 + 16, type);
+  });
+  return bytes;
+}
+
+function makeGnd17() {
+  const bytes = new Uint8Array(116);
+  putText(bytes, 0, "GRGN", 4); bytes[4] = 1; bytes[5] = 7;
+  const view = new DataView(bytes.buffer);
+  putU32(view, 6, 1); putU32(view, 10, 1); putF32(view, 14, 10);
+  putU32(view, 16, 0); putU32(view, 20, 80);
+  putU32(view, 24, 0); // lightmap slices
+  putU32(view, 28, 1); // surface count
+  view.setInt16(64, 0, true); // surface texture id at surface offset 32
+  for (let corner = 0; corner < 4; corner++) putF32(view, 88 + corner * 4, 0);
+  view.setInt32(104, 0, true); view.setInt32(108, -1, true); view.setInt32(112, -1, true);
+  return bytes;
+}
+
+function makeRsw21() {
+  const bytes = new Uint8Array(86 + 4 + 248);
+  putText(bytes, 0, "GRSW", 4); bytes[4] = 2; bytes[5] = 1;
+  const view = new DataView(bytes.buffer);
+  putF32(view, 6, 0); putU32(view, 82, 1); putU32(view, 86, 1);
+  const object = 90;
+  putText(bytes, object, "tree_instance", 40);
+  putF32(view, object + 44, 100);
+  putText(bytes, object + 52, "prontera_tree.rsm", 80);
+  putF32(view, object + 212, 10); putF32(view, object + 216, 20); putF32(view, object + 220, 30);
+  putF32(view, object + 236, 1); putF32(view, object + 240, 1); putF32(view, object + 244, 1);
+  return bytes;
+}
+
+test("GAT 1.3 reads walkable, blocked, cliff and water tiles", () => {
+  const map = decodeGat(makeGat13());
+  assert.equal(map.version, "1.3");
+  assert.deepEqual(map.counts, { walkable: 1, blocked: 1, cliff: 1, water: 1, other: 0 });
+});
+
+test("GND 1.7 reads a ground cube and surface texture reference", () => {
+  const map = decodeGnd(makeGnd17());
+  assert.equal(map.cubeCount, 1);
+  assert.equal(map.validTop, 1);
+  assert.equal(map.surfaceTextureIds[0], 0);
+});
+
+test("RSW 2.1 reads an animated model name and world position", () => {
+  const map = decodeRsw(makeRsw21());
+  assert.equal(map.objectCounts.model, 1);
+  assert.equal(map.objects[0].model, "prontera_tree.rsm");
+  assert.deepEqual(map.objects[0].position, [10, 20, 30]);
+});
+
+test("map parsers reject unrelated or truncated data", () => {
+  assert.throws(() => decodeGat(new Uint8Array(16)), /GAT header/);
+  assert.throws(() => decodeGnd(new Uint8Array(24)), /GND header/);
+  assert.throws(() => decodeRsw(new Uint8Array(8)), /RSW header/);
+});
