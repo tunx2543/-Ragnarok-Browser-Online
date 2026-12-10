@@ -14,9 +14,11 @@ Browser-first classic Ragnarok Online project targeting **Pre-Renewal**. The rep
 
 ## Local GRF and map asset inspection
 
-The browser asset explorer reads the selected GRF files locally; the archive is not uploaded.
+The browser asset explorer reads the selected GRF files locally; the archive is not uploaded. Select data.grf and official_data.grf together in the file picker.
 
 - GRF file table readers: Event Horizon 0x300 and classic 0x200.
+- IndexedDB local cache stores GRF file indexes and extracted individual assets (up to 16 MB per asset); cache keys include archive name, size, last-modified timestamp, and header bytes. Large indexes above 500,000 entries are not persisted to avoid excessive mobile storage use.
+- The browser requests persistent storage where supported and displays estimated browser quota/usage. Browser storage may still be cleared by the user or the operating system; the original GRF must be selected again in a later session.
 - SPR previews: indexed/RLE and RGBA sprite data; ACT previews pair an ACT file with a same-path SPR.
 - GAT navigation preview: versions 1.2 and 1.3, with walkable, blocked, cliff, and water tile classification.
 - GND inspection: versions 1.7–1.9, ground cube heights, surface IDs, UV coordinates, vertex colors, texture paths, and lightmap references. The browser can match diffuse textures from the same GRF, decode TGA (including RLE) or browser-supported image formats, and render a textured top-down terrain preview.
