@@ -22,7 +22,7 @@ function makeRsm22() {
   u32(3);
   for(const uv of [[0,0],[1,0],[0,1]]){u32(0xffffffff);uv.forEach(f32);}
   u32(1);u32(24);
-  [0,1,2,0,1,2,0,0].forEach(u16);u32(0);
+  [0,1,2,0,1,2,0,0].forEach(u16);u32(0);u32(0); // two-sided flag + smoothing group
   u32(0); // scale keyframes
   u32(0); // rotation keyframes
   u32(0); // translation keyframes
