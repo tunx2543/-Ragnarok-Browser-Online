@@ -181,16 +181,13 @@ export function renderRsmWireframe(host, model) {
   canvas.width=width;canvas.height=height;
   const ctx=canvas.getContext("2d");
   ctx.fillStyle="#0b1019";ctx.fillRect(0,0,width,height);
-  const points=[];
-  for(const node of model.nodes) for(const vertex of node.vertices){
-    // Diagnostic projection of the source mesh coordinates. Hierarchical transforms
-    // and RSM1 root anchoring are reported separately; this is not final scene rendering.
-    const [x,y,z]=vertex;
-    points.push([x-z*0.55,(x+z)*0.28-y]);
+  let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+  for(const node of model.nodes) for(const [x,y,z] of node.vertices){
+    // Diagnostic projection of source mesh coordinates; final hierarchy transforms are not applied yet.
+    const px=x-z*0.55,py=(x+z)*0.28-y;
+    minX=Math.min(minX,px);maxX=Math.max(maxX,px);minY=Math.min(minY,py);maxY=Math.max(maxY,py);
   }
-  if(!points.length){host.replaceChildren(canvas);return;}
-  const minX=Math.min(...points.map(p=>p[0])),maxX=Math.max(...points.map(p=>p[0]));
-  const minY=Math.min(...points.map(p=>p[1])),maxY=Math.max(...points.map(p=>p[1]));
+  if(!Number.isFinite(minX)){host.replaceChildren(canvas);return;}
   const scale=Math.min(560/Math.max(1,maxX-minX),270/Math.max(1,maxY-minY));
   const cx=(minX+maxX)/2,cy=(minY+maxY)/2;
   const project=p=>[width/2+(p[0]-cx)*scale,height/2-(p[1]-cy)*scale];
