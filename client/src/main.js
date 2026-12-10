@@ -180,6 +180,51 @@ async function readGrf300Table(file) {
   return { entries, fileCount, compressedSize, decompressedSize, tableStart };
 }
 
+
+async function readGrf200Table(file) {
+  if (!("DecompressionStream" in window)) throw new Error("เบราว์เซอร์นี้ไม่มี DecompressionStream กรุณาใช้ Chrome รุ่นใหม่");
+  const headerBuffer = await file.slice(0, 46).arrayBuffer();
+  const header = new DataView(headerBuffer);
+  const tableOffset = header.getUint32(30, true);
+  const seed = header.getUint32(34, true);
+  const scrambledCount = header.getUint32(38, true);
+  const fileCount = scrambledCount - seed - 7;
+  const tableStart = tableOffset + 46;
+  if (!Number.isSafeInteger(tableStart) || tableStart < 46 || tableStart + 8 > file.size) throw new Error("ตำแหน่ง File Table อยู่นอกไฟล์");
+  if (!fileCount || fileCount > 2000000) throw new Error(`จำนวนรายการใน Header ผิดปกติ: ${fileCount.toLocaleString()}`);
+  const tableHeaderBuffer = await file.slice(tableStart, tableStart + 8).arrayBuffer();
+  const tableHeader = new DataView(tableHeaderBuffer);
+  const compressedSize = tableHeader.getUint32(0, true);
+  const decompressedSize = tableHeader.getUint32(4, true);
+  if (!compressedSize || compressedSize > 256 * 1024 * 1024) throw new Error("ขนาดข้อมูลบีบอัดของ File Table ผิดปกติ");
+  if (!decompressedSize || decompressedSize > 512 * 1024 * 1024) throw new Error("ขนาด File Table หลังคลายบีบอัดเกินขีดจำกัดความปลอดภัย");
+  if (tableStart + 8 + compressedSize > file.size) throw new Error("ข้อมูล File Table ถูกตัดหรืออยู่นอกไฟล์");
+  const compressed = await file.slice(tableStart + 8, tableStart + 8 + compressedSize).arrayBuffer();
+  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const tableBuffer = await new Response(stream).arrayBuffer();
+  if (tableBuffer.byteLength !== decompressedSize) throw new Error(`ขนาดหลังคลายบีบอัดไม่ตรงกัน: คาด ${decompressedSize.toLocaleString()} ได้ ${tableBuffer.byteLength.toLocaleString()} ไบต์`);
+  const bytes = new Uint8Array(tableBuffer);
+  const view = new DataView(tableBuffer);
+  const entries = [];
+  let pos = 0;
+  for (let index = 0; index < fileCount; index++) {
+    const nameStart = pos;
+    while (pos < bytes.length && bytes[pos] !== 0) pos++;
+    if (pos >= bytes.length) throw new Error(`File Table จบก่อนครบรายการที่ ${index + 1}`);
+    const name = decodeGrfName(bytes.subarray(nameStart, pos));
+    pos++;
+    if (pos + 17 > bytes.length) throw new Error(`ข้อมูล Entry ที่ ${index + 1} ไม่ครบ 17 ไบต์`);
+    const packedSize = view.getUint32(pos, true);
+    const alignedSize = view.getUint32(pos + 4, true);
+    const realSize = view.getUint32(pos + 8, true);
+    const flags = bytes[pos + 12];
+    const dataOffset = BigInt(view.getUint32(pos + 13, true));
+    entries.push({ name, packedSize, alignedSize, realSize, flags, dataOffset });
+    pos += 17;
+  }
+  return { entries, fileCount, compressedSize, decompressedSize, tableStart };
+}
+
 function renderGrfEntries(container, entries, query = "") {
   const normalized = query.trim().toLowerCase();
   const matches = normalized ? entries.filter(entry => entry.name.toLowerCase().includes(normalized)) : entries;
@@ -200,7 +245,7 @@ function renderGrfEntries(container, entries, query = "") {
   }
 }
 
-function addGrfTableButton(row, file) {
+function addGrfTableButton(row, file, version = 0x300) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "grf-read-button";
@@ -212,7 +257,7 @@ function addGrfTableButton(row, file) {
     button.textContent = "กำลังอ่าน File Table...";
     output.textContent = "อ่านเฉพาะตารางรายการ ไม่โหลดไฟล์ GRF ทั้งก้อน";
     try {
-      const result = await readGrf300Table(file);
+      const result = version === 0x200 ? await readGrf200Table(file) : await readGrf300Table(file);
       const summary = document.createElement("p");
       summary.textContent = `อ่านตารางสำเร็จ · ${result.entries.length.toLocaleString()} รายการ · ตารางบีบอัด ${(result.compressedSize / 1024).toFixed(1)} KB`;
       const search = document.createElement("input");
@@ -277,8 +322,9 @@ function inspectGrfFile(file) {
         } else if (tableOffset + 46 >= file.size || count < 0) {
           throw new Error("ค่า offset หรือจำนวนไฟล์ใน Header ไม่สมเหตุสมผล");
         } else {
-          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ประมาณ ${count.toLocaleString()} รายการ · Header ผ่าน`;
+          detail.textContent = `${(file.size / 1024 / 1024).toFixed(2)} MB · GRF ${versionLabel} · ${count.toLocaleString()} รายการตาม Header · Header ผ่าน`;
           row.dataset.state = "ok";
+          if (version === 0x200) addGrfTableButton(row, file, 0x200);
         }
       } else {
         throw new Error(`ไม่รู้จักลายเซ็น GRF · HEX: ${hexPreview}`);
