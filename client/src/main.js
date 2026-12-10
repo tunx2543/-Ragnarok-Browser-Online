@@ -241,7 +241,7 @@ async function extractGrfEntry(file, entry) {
 }
 
 function safeDownloadName(path) {
-  return path.replace(/\\\\/g, '/').split('/').pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, '_') || 'grf-entry.bin';
+  return path.replace(/\\/g, '/').split('/').pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, '_') || 'grf-entry.bin';
 }
 function renderGrfEntries(container, entries, file, query = "") {
   const normalized = query.trim().toLowerCase();
