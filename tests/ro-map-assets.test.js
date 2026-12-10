@@ -61,7 +61,7 @@ function makeRsw26(buildNumber) {
   const hasBuild162ModelFlag = buildNumber >= 162;
   const headerOffset = 11; // GRSW/version + uint32 build + uint8 render flag
   const fileTableSize = 160;
-  const lightSize = 36;
+  const lightSize = 32;
   const shadowSize = 4;
   const boundsSize = 16;
   const objectBlockSize = 4 + (hasBuild162ModelFlag ? 53 : 52) + 196;
