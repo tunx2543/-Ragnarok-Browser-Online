@@ -11,6 +11,7 @@ import {
   saveRathenaCharacter
 } from "./rathena-db.js";
 import { GameWorldServer } from "./game-world.js";
+import { handleStorageApi, isTigrisConfigured } from "./storage.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -76,7 +77,8 @@ async function api(req, res, url) {
       productionMode: isProduction,
       localAuthAllowed: !isProduction && !(supabaseUrl && publishableKey),
       supabaseConfigured,
-      rathenaCredentialsPresent: isRathenaConfigured()
+      rathenaCredentialsPresent: isRathenaConfigured(),
+      tigrisConfigured: isTigrisConfigured()
     });
   }
   if (url.pathname === "/api/announcements" && req.method === "GET") {
@@ -183,6 +185,7 @@ const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; chars
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (url.pathname.startsWith("/api/storage/")) return await handleStorageApi(req, res, url, { authenticate });
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
     const candidate = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
     if (!candidate.startsWith(root + path.sep) && candidate !== root) return json(res, 403, { error: "Forbidden" });
