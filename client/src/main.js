@@ -147,7 +147,7 @@ async function extractCachedGrfEntry(file, entry) {
   } catch (error) {
     console.warn("GRF asset cache read failed:", error);
   }
-  const data = await extractCachedGrfEntry(file, entry);
+  const data = await extractGrfEntry(file, entry);
   try {
     const result = await putCachedAsset(key, entry.name, data);
     if (!result.cached && cacheStatus) cacheStatus.textContent = result.reason;
@@ -831,12 +831,20 @@ function addGrfTableButton(row, file, version = 0x300) {
       const cacheHit = Boolean(result);
       if (!result) {
         result = version === 0x200 ? await readGrf200Table(file) : await readGrf300Table(file);
-        await putCachedArchiveIndex(key, {
-          fileName: file.name, fileSize: file.size, version,
-          compressedSize: result.compressedSize, decompressedSize: result.decompressedSize,
-          tableStart: result.tableStart, entries: result.entries
-        });
-        await refreshAssetCacheStatus();
+        if (result.entries.length <= 500000) {
+          try {
+            await putCachedArchiveIndex(key, {
+              fileName: file.name, fileSize: file.size, version,
+              compressedSize: result.compressedSize, decompressedSize: result.decompressedSize,
+              tableStart: result.tableStart, entries: result.entries
+            });
+            await refreshAssetCacheStatus();
+          } catch (cacheError) {
+            if (cacheStatus) cacheStatus.textContent = "อ่านรายการได้ แต่บันทึกดัชนี Cache ไม่สำเร็จ: " + cacheError.message;
+          }
+        } else if (cacheStatus) {
+          cacheStatus.textContent = "GRF มีรายการเกิน 500,000 ไฟล์ จึงข้ามการเก็บดัชนีเพื่อป้องกันใช้พื้นที่มือถือมากเกินไป";
+        }
       }
       const summary = document.createElement("p");
       summary.textContent = `อ่านตารางสำเร็จ ${cacheHit ? "จาก Cache" : "จาก GRF"} · ${result.entries.length.toLocaleString()} รายการ · ตารางบีบอัด ${(result.compressedSize / 1024).toFixed(1)} KB`;
