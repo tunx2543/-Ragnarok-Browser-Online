@@ -240,6 +240,86 @@ async function extractGrfEntry(file, entry) {
   return output;
 }
 
+function decodeSpr(buffer) {
+  const view = new DataView(buffer); const bytes = new Uint8Array(buffer); let pos = 0;
+  const need = (count, label) => { if (count < 0 || pos + count > bytes.length) throw new Error("SPR ข้อมูลไม่ครบที่ " + label); };
+  need(6, "header");
+  if (bytes[0] !== 0x53 || bytes[1] !== 0x50) throw new Error("ไม่ใช่ไฟล์ SPR (ไม่มีลายเซ็น SP)");
+  const version = view.getUint16(2, true); pos = 4;
+  if (![0x0200, 0x0201].includes(version)) throw new Error("SPR เวอร์ชัน 0x" + version.toString(16) + " ยังไม่รองรับ (รองรับ 2.0/2.1)");
+  const palCount = view.getUint16(pos, true); pos += 2;
+  need(2, "จำนวนภาพ RGBA"); const rgbaCount = view.getUint16(pos, true); pos += 2;
+  if (palCount + rgbaCount > 4096) throw new Error("จำนวนภาพใน SPR มากเกินขีดจำกัด");
+  const sprites = []; let totalPixels = 0;
+  for (let i = 0; i < palCount; i++) {
+    need(4, "palette sprite " + i);
+    const width = view.getUint16(pos, true), height = view.getUint16(pos + 2, true); pos += 4;
+    if (!width || !height || width > 8192 || height > 8192) throw new Error("ขนาดภาพ SPR ไม่ถูกต้อง");
+    const pixelCount = width * height; totalPixels += pixelCount;
+    if (totalPixels > 32 * 1024 * 1024) throw new Error("ข้อมูลภาพรวมเกิน 32 ล้านพิกเซล");
+    let indices;
+    if (version >= 0x0201) {
+      need(2, "RLE size"); const encodedSize = view.getUint16(pos, true); pos += 2; need(encodedSize, "RLE data");
+      const end = pos + encodedSize; indices = new Uint8Array(pixelCount); let out = 0;
+      while (pos < end && out < pixelCount) {
+        const value = bytes[pos++];
+        if (value === 0) {
+          if (pos >= end) throw new Error("RLE ของ SPR จบกลางชุด");
+          const run = bytes[pos++]; if (!run || out + run > pixelCount) throw new Error("RLE ของ SPR มีจำนวนพิกเซลผิดปกติ");
+          out += run;
+        } else indices[out++] = value;
+      }
+      if (out !== pixelCount || pos !== end) throw new Error("ขนาด RLE ของ SPR ไม่ตรงกับขนาดภาพ");
+    } else {
+      need(pixelCount, "palette pixels"); indices = bytes.slice(pos, pos + pixelCount); pos += pixelCount;
+    }
+    sprites.push({ width, height, indices });
+  }
+  for (let i = 0; i < rgbaCount; i++) {
+    need(4, "RGBA sprite " + i);
+    const width = view.getUint16(pos, true), height = view.getUint16(pos + 2, true); pos += 4;
+    if (!width || !height || width > 8192 || height > 8192) throw new Error("ขนาดภาพ RGBA ไม่ถูกต้อง");
+    const pixelCount = width * height; totalPixels += pixelCount;
+    if (totalPixels > 32 * 1024 * 1024) throw new Error("ข้อมูลภาพรวมเกิน 32 ล้านพิกเซล");
+    need(pixelCount * 4, "RGBA pixels");
+    const abgr = bytes.slice(pos, pos + pixelCount * 4); pos += pixelCount * 4;
+    sprites.push({ width, height, abgr });
+  }
+  need(1024, "palette");
+  const palette = bytes.slice(pos, pos + 1024);
+  return { version, sprites, palette };
+}
+function renderSprPreview(host, decoded) {
+  const tile = 112, cols = 4, count = Math.min(decoded.sprites.length, 24);
+  const rows = Math.ceil(count / cols); const canvas = document.createElement("canvas");
+  canvas.width = cols * tile; canvas.height = rows * tile;
+  canvas.style.cssText = "max-width:100%;height:auto;background:repeating-conic-gradient(#ddd 0% 25%,#fff 0% 50%) 50%/16px 16px;border:1px solid #777;border-radius:8px";
+  const ctx = canvas.getContext("2d");
+  decoded.sprites.slice(0, count).forEach((sprite, index) => {
+    const image = ctx.createImageData(sprite.width, sprite.height);
+    if (sprite.indices) {
+      for (let p = 0; p < sprite.indices.length; p++) {
+        const color = sprite.indices[p] * 4, out = p * 4;
+        image.data[out] = decoded.palette[color]; image.data[out + 1] = decoded.palette[color + 1]; image.data[out + 2] = decoded.palette[color + 2]; image.data[out + 3] = sprite.indices[p] === 0 ? 0 : 255;
+      }
+    } else {
+      for (let p = 0; p < sprite.width * sprite.height; p++) {
+        const src = p * 4, out = p * 4;
+        image.data[out] = sprite.abgr[src + 3]; image.data[out + 1] = sprite.abgr[src + 2]; image.data[out + 2] = sprite.abgr[src + 1]; image.data[out + 3] = sprite.abgr[src];
+      }
+    }
+    const temp = document.createElement("canvas"); temp.width = sprite.width; temp.height = sprite.height;
+    temp.getContext("2d").putImageData(image, 0, 0);
+    const scale = Math.min((tile - 12) / sprite.width, (tile - 24) / sprite.height, 1);
+    const w = sprite.width * scale, h = sprite.height * scale;
+    const x = (index % cols) * tile + (tile - w) / 2, y = Math.floor(index / cols) * tile + 4 + (tile - 20 - h) / 2;
+    ctx.drawImage(temp, x, y, w, h);
+    ctx.fillStyle = "#222"; ctx.font = "11px sans-serif"; ctx.textAlign = "center"; ctx.fillText("#" + index + " " + sprite.width + "×" + sprite.height, (index % cols) * tile + tile / 2, Math.floor(index / cols) * tile + tile - 5);
+  });
+  host.replaceChildren(canvas);
+  const note = document.createElement("small"); note.textContent = "SPR " + (decoded.version >> 8) + "." + (decoded.version & 255) + " · " + decoded.sprites.length + " ภาพ" + (decoded.sprites.length > count ? " · แสดง " + count + " ภาพแรก" : "");
+  host.prepend(note);
+}
 function safeDownloadName(path) {
   return path.replace(/\\/g, '/').split('/').pop().replace(/[^a-zA-Z0-9._-ก-๙]/g, '_') || 'grf-entry.bin';
 }
@@ -343,6 +423,17 @@ function renderGrfEntries(container, entries, file, query = "") {
       } finally { download.disabled = false; }
     });
     item.append(path, meta, download);
+    if (/\\.spr$/i.test(entry.name)) {
+      const preview = document.createElement("button"); preview.type = "button"; preview.className = "grf-download"; preview.textContent = "ดูภาพ SPR";
+      const previewHost = document.createElement("div"); previewHost.className = "grf-spr-preview";
+      preview.addEventListener("click", async () => {
+        preview.disabled = true; preview.textContent = "กำลังอ่าน SPR...";
+        try { const raw = await extractGrfEntry(file, entry); const decoded = decodeSpr(raw); renderSprPreview(previewHost, decoded); preview.textContent = "ซ่อน/อ่านภาพ SPR"; }
+        catch (error) { preview.textContent = "อ่าน SPR ไม่สำเร็จ"; preview.title = error.message; meta.textContent += " · " + error.message; }
+        finally { preview.disabled = false; }
+      });
+      item.append(preview, previewHost);
+    }
     container.append(item);
   }
 }
