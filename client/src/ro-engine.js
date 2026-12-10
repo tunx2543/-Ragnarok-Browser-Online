@@ -843,34 +843,83 @@ export class RoGameEngine {
   }
 
   async _buildRsmTemplate(rsm) {
+    // RSM1 and RSM2 store fundamentally different transform data.
+    // RSM1: bake translation1 * offsetMatrix into mesh vertices; node TRS
+    // remains local. RSM2: translation2/offsetMatrix are absolute model-space
+    // transforms, so convert them to parent-relative transforms before parenting.
     const root = new THREE.Group();
     const nodeGroups = [];
+    const nodeAbsoluteRotations = [];
+    const identity = new THREE.Matrix4();
+
+    const makeOffsetMatrix = values => {
+      const m = new THREE.Matrix4();
+      if (!values || values.length !== 9) return m.identity();
+      // RSM stores the 3x3 matrix column-major.
+      m.set(
+        values[0], values[3], values[6], 0,
+        values[1], values[4], values[7], 0,
+        values[2], values[5], values[8], 0,
+        0, 0, 0, 1
+      );
+      return m;
+    };
 
     for (let ni = 0; ni < rsm.nodes.length; ni++) {
       const node = rsm.nodes[ni];
-      const g = new THREE.Group();
-      const m = node.offsetMatrix;
-      if (m && m.length === 9) {
-        _mat4.set(
-          m[0], m[3], m[6], 0,
-          m[1], m[4], m[7], 0,
-          m[2], m[5], m[8], 0,
-          0, 0, 0, 1
+      const group = new THREE.Group();
+      const offset = makeOffsetMatrix(node.offsetMatrix);
+      const absoluteRotation = new THREE.Matrix4().extractRotation(offset);
+      nodeAbsoluteRotations.push(absoluteRotation);
+
+      if (rsm.isV2) {
+        const parentIndex = rsm.parents[ni];
+        const parentNode = parentIndex >= 0 ? rsm.nodes[parentIndex] : null;
+        const parentRotation = parentIndex >= 0
+          ? nodeAbsoluteRotations[parentIndex] || makeOffsetMatrix(parentNode?.offsetMatrix)
+          : identity;
+        const inverseParentRotation = parentRotation.clone().transpose();
+        const parentTranslation = parentNode?.translation2 || [0, 0, 0];
+        const delta = new THREE.Vector3(
+          node.translation2[0] - parentTranslation[0],
+          node.translation2[1] - parentTranslation[1],
+          node.translation2[2] - parentTranslation[2]
+        ).applyMatrix4(inverseParentRotation);
+        const localRotation = inverseParentRotation.clone().multiply(absoluteRotation);
+        // Convert RO's +Y-down/+Z-north coordinates to the scene's +Y-up/-Z-north.
+        const mirror = new THREE.Matrix4().makeScale(1, 1, -1);
+        const convertedRotation = mirror.clone().multiply(localRotation).multiply(mirror);
+        group.position.set(delta.x, delta.y, -delta.z);
+        group.quaternion.setFromRotationMatrix(convertedRotation);
+        group.scale.set(1, 1, 1);
+      } else {
+        const main = makeOffsetMatrix(node.offsetMatrix);
+        const translation1 = node.translation1 || [0, 0, 0];
+        main.setPosition(translation1[0], translation1[1], translation1[2]);
+
+        group.position.set(
+          node.translation2[0],
+          -node.translation2[1],
+          -node.translation2[2]
         );
-        g.applyMatrix4(_mat4);
-      }
-      if (node.translation2) {
-        g.position.set(node.translation2[0], -node.translation2[1], -node.translation2[2]);
-      }
-      if (node.rotationAngle && node.rotationAxis) {
-        const axis = _v3a.set(node.rotationAxis[0], -node.rotationAxis[1], -node.rotationAxis[2]).normalize();
-        if (axis.lengthSq() > 0.001) g.rotateOnAxis(axis, node.rotationAngle);
-      }
-      if (node.scale) {
-        g.scale.set(node.scale[0] || 1, node.scale[1] || 1, node.scale[2] || 1);
+        if (node.rotationAngle && node.rotationAxis) {
+          const axis = _v3a.set(
+            node.rotationAxis[0],
+            -node.rotationAxis[1],
+            -node.rotationAxis[2]
+          ).normalize();
+          if (axis.lengthSq() > 0.001) group.quaternion.setFromAxisAngle(axis, node.rotationAngle);
+        }
+        if (node.scale) group.scale.set(node.scale[0], node.scale[1], node.scale[2]);
+
+        // RSM1 geometry is authored Y-down. Bake translation1 and offsetMatrix
+        // into vertices instead of applying offsetMatrix to the node group.
+        node._roBakedPositions = node.vertices.map(vertex => {
+          const p = new THREE.Vector3(vertex[0], vertex[1], vertex[2]).applyMatrix4(main);
+          return [p.x, -p.y, -p.z];
+        });
       }
 
-      // Bucket faces by textureIndex
       const buckets = new Map();
       for (const face of node.faces) {
         if (!buckets.has(face.textureIndex)) buckets.set(face.textureIndex, []);
@@ -887,9 +936,10 @@ export class RoGameEngine {
         for (const face of faces) {
           if (face.twoSided) anyTwoSided = true;
           for (let k = 0; k < 3; k++) {
-            const v = node.vertices[face.vertexIndices[k]];
+            const vertexIndex = face.vertexIndices[k];
+            const v = rsm.isV2 ? node.vertices[vertexIndex] : node._roBakedPositions[vertexIndex];
             const uv = node.uvs[face.uvIndices[k]] || [0, 0];
-            pos.push(v[0], -v[1], -v[2]);
+            pos.push(v[0], rsm.isV2 ? v[1] : v[1], rsm.isV2 ? -v[2] : v[2]);
             uvs.push(uv[0], 1 - uv[1]);
           }
         }
@@ -902,7 +952,7 @@ export class RoGameEngine {
           color: tex ? 0xffffff : 0xbcb6aa,
           roughness: 0.78,
           metalness: 0.08,
-          side: anyTwoSided ? THREE.DoubleSide : THREE.FrontSide,
+          side: anyTwoSided ? THREE.DoubleSide : THREE.DoubleSide,
           transparent: rsm.alpha < 255 || Boolean(tex),
           alphaTest: 0.2,
           opacity: (rsm.alpha ?? 255) / 255
@@ -910,21 +960,26 @@ export class RoGameEngine {
         const mesh = new THREE.Mesh(geom, mat);
         mesh.castShadow = !this.isSoftwareGl;
         mesh.receiveShadow = !this.isSoftwareGl;
-        g.add(mesh);
+        group.add(mesh);
         this.mapDisposables.push(geom, mat);
       }
-      nodeGroups.push(g);
+      nodeGroups.push(group);
     }
 
-    nodeGroups.forEach((g, idx) => {
+    nodeGroups.forEach((group, idx) => {
       const parentIdx = rsm.parents[idx];
       if (parentIdx >= 0 && parentIdx !== idx && nodeGroups[parentIdx]) {
-        nodeGroups[parentIdx].add(g);
+        nodeGroups[parentIdx].add(group);
       } else {
-        root.add(g);
+        root.add(group);
       }
     });
 
+    // Keep source-space dimensions available for diagnostics; never apply an
+    // arbitrary global multiplier to compensate for incorrect transforms.
+    root.userData.rsmVersion = rsm.version;
+    root.userData.rsmBounds = rsm.bounds;
+    root.userData.rsmNodeCount = rsm.nodeCount;
     return root;
   }
 
