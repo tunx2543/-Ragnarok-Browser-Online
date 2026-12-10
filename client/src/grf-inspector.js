@@ -298,13 +298,20 @@ export function renderGrfInspector(container, vfs) {
   let inventoryReady = false;
   let currentMissing = [];
   let batchOffset = 0;
-  let batchNumber = 1;
+  const batchNumbers = new Map();
 
   const updateDownloadButton = () => {
     const remaining = Math.max(0, currentMissing.length - batchOffset);
     batchButton.disabled = !inventoryReady || remaining === 0;
+    const nextBatchType = currentMissing.slice(batchOffset, batchOffset + 30);
+    const extensions = [...new Set(nextBatchType.map(({ entry }) => {
+      const match = normalizeGrfPath(entry.name).match(/\.([^.\/]+)$/);
+      return (match?.[1] || "FILE").toUpperCase();
+    }))];
+    const nextType = extensions.length === 1 ? extensions[0] : "MIXED";
+    const nextNumber = (batchNumbers.get(nextType) || 0) + 1;
     batchButton.textContent = remaining
-      ? `ดาวน์โหลดไฟล์ที่ยังไม่มี · ชุด ${batchNumber} (${Math.min(30, remaining)} ไฟล์)`
+      ? `ดาวน์โหลด ${nextType}-${nextNumber}.zip (${Math.min(30, remaining)} ไฟล์)`
       : "ไม่มีไฟล์ที่ขาดในผลการค้นหานี้";
     inventoryStatus.textContent = inventoryReady
       ? `ผลค้นหา ${vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER).length.toLocaleString()} ไฟล์ · มีแล้ว ${Math.max(0, vfs.findEntries(search.value.trim(), Number.MAX_SAFE_INTEGER).length - currentMissing.length).toLocaleString()} · ยังไม่มี/ขนาดเปลี่ยน ${currentMissing.length.toLocaleString()} · แสดงรายการที่ยังไม่มีเท่านั้น`
@@ -453,9 +460,15 @@ export function renderGrfInspector(container, vfs) {
         const { archive, entry } = subset[i];
         files.push({ name: entry.name, data: await vfs.readEntry(archive, entry) });
       }
-      downloadBlob(makeStoredZip(files), `ro-grf-missing-${String(batchNumber).padStart(3, "0")}.zip`);
+      const extensions = [...new Set(subset.map(({ entry }) => {
+        const match = normalizeGrfPath(entry.name).match(/\.([^.\/]+)$/);
+        return (match?.[1] || "FILE").toUpperCase();
+      }))];
+      const batchType = extensions.length === 1 ? extensions[0] : "MIXED";
+      const nextNumber = (batchNumbers.get(batchType) || 0) + 1;
+      downloadBlob(makeStoredZip(files), `${batchType}-${nextNumber}.zip`);
+      batchNumbers.set(batchType, nextNumber);
       batchOffset += subset.length;
-      batchNumber++;
     } catch (err) {
       batchButton.textContent = "ผิดพลาด: " + err.message;
     } finally {
@@ -465,7 +478,6 @@ export function renderGrfInspector(container, vfs) {
 
   search.addEventListener("input", () => {
     batchOffset = 0;
-    batchNumber = 1;
     renderList();
   });
   container.append(summary, search, quick, inventoryStatus, batchButton, list);
