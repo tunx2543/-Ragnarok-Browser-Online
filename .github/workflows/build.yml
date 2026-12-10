@@ -18,5 +18,7 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm install
+      - name: Test map asset parsers
+        run: npm test
       - name: Build browser client
         run: npm run build
