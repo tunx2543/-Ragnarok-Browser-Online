@@ -10,3 +10,11 @@
 .grf-entry{display:flex;flex-direction:column;gap:3px;padding:8px 10px;border:1px solid #ffffff12;border-radius:4px;background:#0e1420;overflow-wrap:anywhere}
 .grf-entry span{color:#e7dfce;font-size:11px}
 .grf-entry small{color:#8e9aac;font-size:10px}
+
+.grf-batch-button{width:100%;padding:11px 13px;border:1px solid #d9b66b;border-radius:6px;background:#d9b66b;color:#191714;font-weight:700;font-size:12px;cursor:pointer}
+.grf-batch-button:disabled{opacity:.55;cursor:wait}
+.grf-quick-filters{display:flex;flex-wrap:wrap;gap:6px}
+.grf-quick-filters button,.grf-download{padding:7px 10px;border:1px solid #88734f;border-radius:5px;background:#202a39;color:#e8d5a9;font-size:11px;cursor:pointer}
+.grf-download{align-self:flex-start}
+.grf-download:disabled{opacity:.4;cursor:not-allowed}
+.grf-entry{min-width:0}
