@@ -1047,6 +1047,13 @@ export class RoGameHud {
           if (friend.status === "pending" && friend.direction === "incoming") {
             actions.append(actionButton("ยอมรับ", "accept"), actionButton("ปฏิเสธ", "decline", true));
           } else if (friend.status === "accepted") {
+            if (friend.other?.presence_state === "online" && friend.other.character_name) {
+              const invite = document.createElement("button");
+              invite.type = "button";
+              invite.textContent = "ชวนเข้าปาร์ตี้";
+              invite.addEventListener("click", () => this.ws.inviteParty(friend.other.character_name));
+              actions.append(invite);
+            }
             actions.append(actionButton("ลบเพื่อน", "remove", true));
           }
           item.append(info, actions);
