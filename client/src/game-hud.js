@@ -461,6 +461,30 @@ export class RoGameHud {
     if (this.openWindows.has("party")) this._renderPartyWindow();
   }
 
+  onPartyInvite(msg) {
+    this.root.querySelector(".ro-party-invite-banner")?.remove();
+    const banner = document.createElement("div");
+    banner.className = "ro-party-invite-banner";
+    banner.style.cssText = "position:fixed;z-index:10000;top:env(safe-area-inset-top,12px);left:50%;transform:translateX(-50%);width:min(92vw,420px);padding:14px;border:1px solid #d6b36a;border-radius:12px;background:#191b22;color:#fff;box-shadow:0 8px 30px #0009;display:grid;gap:10px";
+    const message = document.createElement("strong");
+    message.textContent = (msg.inviter?.name || "ผู้เล่น") + " เชิญคุณเข้าปาร์ตี้ " + (msg.party?.name || "");
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;justify-content:flex-end";
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.textContent = "เข้าร่วม";
+    const decline = document.createElement("button");
+    decline.type = "button";
+    decline.textContent = "ปฏิเสธ";
+    const dismiss = () => banner.remove();
+    accept.addEventListener("click", () => { this.ws.acceptPartyInvite(); dismiss(); });
+    decline.addEventListener("click", () => { this.ws.declinePartyInvite(); dismiss(); });
+    actions.append(accept, decline);
+    banner.append(message, actions);
+    this.root.append(banner);
+    window.setTimeout(dismiss, Math.max(0, Number(msg.expiresAt || Date.now() + 30_000) - Date.now()));
+  }
+
   onNpcDialog(msg) {
     const win = this.root.querySelector('.ro-window[data-win="npc"]');
     const title = this.root.querySelector("#npc-win-title");
