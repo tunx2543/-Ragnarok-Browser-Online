@@ -1468,3 +1468,46 @@ button:disabled {
     z-index: 25;
   }
 }
+
+
+/* Social friends panel */
+.ro-friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid #ffffff1a;
+  border-radius: 8px;
+  background: #10131b;
+}
+.ro-friend-row > div:first-child {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.ro-friend-row strong {
+  overflow-wrap: anywhere;
+}
+.ro-friend-row small {
+  color: #aeb6c6;
+  font-size: 11px;
+}
+.ro-friend-row small[data-state="online"] {
+  color: #86d9a0;
+}
+.ro-friend-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}
+.ro-friend-actions button {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 11px;
+}
+.ro-friend-list {
+  display: grid;
+  gap: 7px;
+}
