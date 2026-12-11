@@ -232,7 +232,10 @@ async function sendPresence(state = null, keepalive = false) {
 }
 
 setInterval(() => {
-  if (activeSession) sendPresence();
+  if (activeSession) {
+    sendPresence();
+    if (hud?.openWindows?.has("party")) hud._refreshFriendsList(true);
+  }
 }, 30_000);
 
 window.addEventListener("pagehide", () => {
