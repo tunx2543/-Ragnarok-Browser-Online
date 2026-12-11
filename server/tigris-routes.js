@@ -119,14 +119,19 @@ export function createTigrisRouter({
         json(res, 503, { error: "ยังไม่ได้ตั้งค่า Tigris Storage" });
         return true;
       }
-      const prefix = String(url.searchParams.get("prefix") || "archives/");
-      if (prefix !== "archives/" && !prefix.startsWith("archives/")) {
-        json(res, 400, { error: "อนุญาตให้อ่านเฉพาะโฟลเดอร์ archives/" });
+      const prefix = url.searchParams.has("prefix") ? String(url.searchParams.get("prefix") || "") : "";
+      if (prefix && prefix !== "archives/" && !prefix.startsWith("archives/")) {
+        json(res, 400, { error: "อนุญาตให้อ่านเฉพาะไฟล์ GRF ใน root หรือโฟลเดอร์ archives/" });
         return true;
       }
       const result = await tigris.listObjects({
         prefix,
         continuationToken: url.searchParams.get("continuationToken") || null
+      });
+      result.objects = (result.objects || []).filter(item => {
+        const key = String(item.key || "");
+        return key === "data.grf" || key === "official_data.grf" ||
+          (key.startsWith("archives/") && /\.(grf|gpf)$/i.test(key));
       });
       json(res, 200, result);
       return true;
@@ -147,8 +152,9 @@ export function createTigrisRouter({
       const key = String(url.searchParams.get("key") || "");
       const start = Number(url.searchParams.get("start"));
       const end = Number(url.searchParams.get("end"));
-      if (!key.startsWith("archives/") || !/\.(grf|gpf)$/i.test(key)) {
-        json(res, 400, { error: "อนุญาตให้อ่านเฉพาะไฟล์ GRF/GPF ใน archives/" });
+      const allowedRootArchive = key === "data.grf" || key === "official_data.grf";
+      if (!allowedRootArchive && !(key.startsWith("archives/") && /\.(grf|gpf)$/i.test(key))) {
+        json(res, 400, { error: "อนุญาตให้อ่านเฉพาะ data.grf, official_data.grf หรือ GRF/GPF ใน archives/" });
         return true;
       }
       const result = await tigris.getObjectRange({ key, start, end });
