@@ -139,20 +139,20 @@ export function mapMonsterRecordToSprite(record, mapper) {
 }
 
 function normalizeBgmPath(value) {
-  return String(value || "").replace(/\\\\/g, "/").replace(/^\\/+/, "").replace(/\\/+/g, "/").toLowerCase().replace(/^bgm\\//, "");
+  return String(value || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/").toLowerCase().replace(/^bgm\//, "");
 }
 
 export function parseMp3NameTable(source) {
   const mappings = new Map();
-  for (const rawLine of String(source || "").split(/\\r?\\n/)) {
+  for (const rawLine of String(source || "").split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith("//") || line.startsWith(";")) continue;
     const fields = line.split("#");
     if (fields.length < 2) continue;
-    const mapFile = fields[0].trim().replace(/\\\\/g, "/");
-    const trackPath = fields[1].trim().replace(/\\\\/g, "/");
-    if (!/^[^/]+\\.rsw$/i.test(mapFile) || !trackPath || /[\\u0000-\\u001f]/.test(trackPath)) continue;
-    const mapName = mapFile.replace(/\\.rsw$/i, "").toLowerCase();
+    const mapFile = fields[0].trim().replace(/\\/g, "/");
+    const trackPath = fields[1].trim().replace(/\\/g, "/");
+    if (!/^[^/]+\.rsw$/i.test(mapFile) || !trackPath || /[\u0000-\u001f]/.test(trackPath)) continue;
+    const mapName = mapFile.replace(/\.rsw$/i, "").toLowerCase();
     const normalizedTrack = normalizeBgmPath(trackPath);
     if (mapName && normalizedTrack) mappings.set(mapName, normalizedTrack);
   }
@@ -160,7 +160,7 @@ export function parseMp3NameTable(source) {
 }
 
 export function matchMapBgm(mapName, mapTable, tracks) {
-  const key = String(mapName || "").replace(/\\.(rsw|gnd|gat)$/i, "").toLowerCase();
+  const key = String(mapName || "").replace(/\.(rsw|gnd|gat)$/i, "").toLowerCase();
   const requested = mapTable instanceof Map ? mapTable.get(key) : null;
   if (!requested) return { status: "missing-map-entry", mapName: key, track: null };
   const matches = (tracks || []).filter(track => normalizeBgmPath(track?.name) === requested);
