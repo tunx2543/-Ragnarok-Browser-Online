@@ -39,6 +39,8 @@ export class RoGameHud {
     this.activeChatChannel = "map";
     this.chatLog = [];
     this.friendsData = [];
+    this.friendsLoaded = false;
+    this.friendsLoading = false;
     this.supabaseSession = null;
 
     this._buildDom();
@@ -966,37 +968,136 @@ export class RoGameHud {
 
     const secFriends = document.createElement("div");
     secFriends.className = "ro-sub-section";
-    secFriends.innerHTML = `<h4>รายชื่อเพื่อน (Supabase Social)</h4>`;
-    const flist = document.createElement("div");
-    flist.className = "ro-friend-list";
+    const friendsHead = document.createElement("div");
+    friendsHead.className = "ro-inline-form";
+    const friendsTitle = document.createElement("h4");
+    friendsTitle.textContent = "เพื่อนและคำขอเป็นเพื่อน";
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.textContent = "รีเฟรช";
+    refreshBtn.addEventListener("click", () => this._refreshFriendsList(true));
+    friendsHead.append(friendsTitle, refreshBtn);
+    secFriends.append(friendsHead);
+
     if (!this.supabaseSession) {
-      flist.textContent = "เข้าสู่ระบบผ่าน Supabase Auth เพื่อใช้งานระบบเพื่อนข้ามเซสชัน";
-    } else if (!this.friendsData.length) {
-      flist.textContent = "ยังไม่มีรายการเพื่อน หรือกำลังโหลด...";
-      this._refreshFriendsList();
+      const hint = document.createElement("p");
+      hint.textContent = "เข้าสู่ระบบผ่าน Supabase เพื่อเพิ่มเพื่อนและดูสถานะออนไลน์";
+      secFriends.append(hint);
     } else {
-      for (const f of this.friendsData) {
-        const item = document.createElement("div");
-        item.textContent = `${f.status} · ${f.requester_id === this.supabaseSession.user.id ? f.addressee_id : f.requester_id}`;
-        flist.append(item);
+      const addForm = document.createElement("form");
+      addForm.className = "ro-inline-form";
+      const addInput = document.createElement("input");
+      addInput.type = "text";
+      addInput.maxLength = 24;
+      addInput.placeholder = "ชื่อผู้เล่นที่ต้องการเพิ่ม";
+      addInput.autocomplete = "off";
+      const addBtn = document.createElement("button");
+      addBtn.type = "submit";
+      addBtn.textContent = "เพิ่มเพื่อน";
+      addForm.append(addInput, addBtn);
+      addForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const displayName = addInput.value.trim();
+        if (!displayName) return;
+        addBtn.disabled = true;
+        await this._postFriendAction({ action: "request", display_name: displayName });
+        addBtn.disabled = false;
+        addInput.value = "";
+      });
+      secFriends.append(addForm);
+
+      const flist = document.createElement("div");
+      flist.className = "ro-friend-list";
+      if (this.friendsLoading) {
+        flist.textContent = "กำลังโหลดรายชื่อเพื่อน...";
+      } else if (!this.friendsLoaded) {
+        flist.textContent = "กดรีเฟรชเพื่อโหลดรายชื่อเพื่อน";
+      } else if (!this.friendsData.length) {
+        flist.textContent = "ยังไม่มีเพื่อน เพิ่มเพื่อนด้วยชื่อผู้เล่นด้านบน";
+      } else {
+        for (const friend of this.friendsData) {
+          const item = document.createElement("div");
+          item.className = "ro-friend-row";
+          const info = document.createElement("div");
+          const name = document.createElement("strong");
+          name.textContent = friend.other?.display_name || "ผู้เล่น";
+          const detail = document.createElement("small");
+          if (friend.status === "accepted") {
+            const online = friend.other?.presence_state === "online";
+            detail.textContent = online
+              ? `ออนไลน์ · ${friend.other.character_name || "อยู่ในเกม"} · ${friend.other.map_name || "ไม่ทราบแผนที่"}`
+              : "ออฟไลน์";
+            detail.dataset.state = online ? "online" : "offline";
+          } else if (friend.status === "pending" && friend.direction === "incoming") {
+            detail.textContent = "ส่งคำขอเป็นเพื่อนถึงคุณ";
+          } else {
+            detail.textContent = "รอผู้เล่นตอบรับคำขอ";
+          }
+          info.append(name, detail);
+          const actions = document.createElement("div");
+          actions.className = "ro-friend-actions";
+          const actionButton = (label, action, danger = false) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = label;
+            if (danger) button.classList.add("danger");
+            button.addEventListener("click", () => this._postFriendAction({ action, id: friend.id }));
+            return button;
+          };
+          if (friend.status === "pending" && friend.direction === "incoming") {
+            actions.append(actionButton("ยอมรับ", "accept"), actionButton("ปฏิเสธ", "decline", true));
+          } else if (friend.status === "accepted") {
+            actions.append(actionButton("ลบเพื่อน", "remove", true));
+          }
+          item.append(info, actions);
+          flist.append(item);
+        }
       }
+      secFriends.append(flist);
+      if (!this.friendsLoaded && !this.friendsLoading) this._refreshFriendsList();
     }
-    secFriends.append(flist);
     body.append(secParty, secFriends);
   }
 
-  async _refreshFriendsList() {
+  async _postFriendAction(payload) {
     if (!this.supabaseSession) return;
+    try {
+      const res = await fetch("/api/friends", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.supabaseSession.access_token}` },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "จัดการรายชื่อเพื่อนไม่สำเร็จ");
+      this.showToast(payload.action === "request" ? "ส่งคำขอเป็นเพื่อนแล้ว" :
+        payload.action === "accept" ? "เพิ่มเพื่อนสำเร็จ" :
+        payload.action === "decline" ? "ปฏิเสธคำขอแล้ว" : "ลบเพื่อนแล้ว");
+      await this._refreshFriendsList(true);
+    } catch (error) {
+      this.showToast(error.message || "จัดการรายชื่อเพื่อนไม่สำเร็จ");
+    }
+  }
+
+  async _refreshFriendsList(force = false) {
+    if (!this.supabaseSession || this.friendsLoading || (this.friendsLoaded && !force)) return;
+    this.friendsLoading = true;
+    if (this.openWindows.has("party")) this._renderPartyWindow();
     try {
       const res = await fetch("/api/friends", {
         headers: { Authorization: `Bearer ${this.supabaseSession.access_token}` }
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "โหลดรายชื่อเพื่อนไม่สำเร็จ");
       if (Array.isArray(data.friends)) {
         this.friendsData = data.friends;
-        if (this.openWindows.has("party")) this._renderPartyWindow();
+        this.friendsLoaded = true;
       }
-    } catch {}
+    } catch (error) {
+      this.showToast(error.message || "โหลดรายชื่อเพื่อนไม่สำเร็จ");
+    } finally {
+      this.friendsLoading = false;
+      if (this.openWindows.has("party")) this._renderPartyWindow();
+    }
   }
 
   _renderGmWindow() {
