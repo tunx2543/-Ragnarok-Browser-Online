@@ -261,10 +261,7 @@ export const RO_MAPS = {
       { id: "npc_job_gef", name: "Job Master", sprite: "2_m_swordmaster", x: 125, y: 110, dir: 0, kind: "job_master" },
       { id: "npc_warp_gef", name: "Warp Guide", sprite: "4_f_01", x: 114, y: 108, dir: 0, kind: "warp" }
     ],
-    spawns: [
-      { mob: "rocker", count: 4, area: [60, 170, 50, 150] },
-      { mob: "skeleton", count: 3, area: [70, 160, 140, 190] }
-    ]
+    spawns: []
   },
   payon: {
     name: "Payon",
@@ -278,9 +275,7 @@ export const RO_MAPS = {
       { id: "npc_kafra_pay", name: "Kafra Employee", sprite: "4_f_kafra1", x: 175, y: 104, dir: 0, kind: "kafra" },
       { id: "npc_warp_pay", name: "Warp Guide", sprite: "4_f_01", x: 160, y: 156, dir: 0, kind: "warp" }
     ],
-    spawns: [
-      { mob: "willow", count: 6, area: [80, 220, 80, 220] }
-    ]
+    spawns: []
   },
   morocc: {
     name: "Morocc",
@@ -294,9 +289,7 @@ export const RO_MAPS = {
       { id: "npc_kafra_moc", name: "Kafra Employee", sprite: "4_f_kafra1", x: 156, y: 97, dir: 0, kind: "kafra" },
       { id: "npc_warp_moc", name: "Warp Guide", sprite: "4_f_01", x: 162, y: 102, dir: 0, kind: "warp" }
     ],
-    spawns: [
-      { mob: "pecopeco", count: 4, area: [80, 230, 120, 230] }
-    ]
+    spawns: []
   }
 };
 
