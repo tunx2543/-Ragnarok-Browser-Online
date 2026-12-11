@@ -17,9 +17,9 @@ import { createTigrisRouter } from "./tigris-routes.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === "production";
-const supabaseUrl = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
-const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY || "";
-const secretKey = process.env.SUPABASE_SECRET_KEY || "";
+const supabaseUrl = (process.env.SUPABASE_URL || "").trim().replace(/\/$/, "");
+const publishableKey = (process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+const secretKey = (process.env.SUPABASE_SECRET_KEY || "").trim();
 const handleTigrisRoute = createTigrisRouter({
   authenticateToken,
   isProduction,

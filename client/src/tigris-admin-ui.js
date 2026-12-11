@@ -472,9 +472,11 @@ export function renderTigrisAdminUpload(container, { getSupabaseSession = () => 
       statusInfo = await uploader.getStatus();
       endpointCard.querySelector(".tigris-val-endpoint").textContent = statusInfo.endpoint;
       bucketCard.querySelector(".tigris-val-bucket").textContent = statusInfo.bucket;
-      connCard.querySelector(".tigris-val-config").textContent = statusInfo.configured
-        ? "เชื่อมต่อ Env บนเซิร์ฟเวอร์แล้ว"
-        : "ยังไม่ได้ตั้งค่า Keys บน Render";
+      connCard.querySelector(".tigris-val-config").textContent = statusInfo.credentialError
+        ? "Credentials มีอักขระผิดปกติ"
+        : statusInfo.configured
+          ? "เชื่อมต่อ Env บนเซิร์ฟเวอร์แล้ว"
+          : "ยังไม่ได้ตั้งค่า Keys บน Render";
 
       // Update auth UI visibility
       const authed = hasActiveAuth();
@@ -484,7 +486,9 @@ export function renderTigrisAdminUpload(container, { getSupabaseSession = () => 
       corsBtn.hidden = !authed || !statusInfo.configured;
 
       if (!authed) {
-        if (statusInfo.supabaseConfigured && !statusInfo.passcodeConfigured) {
+        if (statusInfo.credentialError) {
+          setStatusMessage(statusInfo.credentialError, true);
+        } else if (statusInfo.supabaseConfigured && !statusInfo.passcodeConfigured) {
           setStatusMessage("กรุณาเข้าสู่ระบบด้วยบัญชี GM (GM_EMAILS) ในแท็บเข้าเล่นเกม หรือตั้งค่า ADMIN_UPLOAD_PASSCODE", false);
         } else if (statusInfo.passcodeConfigured) {
           setStatusMessage("กรอก ADMIN_UPLOAD_PASSCODE หรือเข้าสู่ระบบด้วยบัญชี GM เพื่อจัดการการอัปโหลด", false);
@@ -497,10 +501,12 @@ export function renderTigrisAdminUpload(container, { getSupabaseSession = () => 
       } else {
         overviewInfo = await uploader.getOverview();
         setStatusMessage(
-          statusInfo.configured
-            ? `พร้อมอัปโหลดเข้า ${statusInfo.bucket} (${overviewInfo.actor || "admin"})`
-            : "ยืนยันสิทธิ์ Admin แล้ว — กรุณาตั้งค่า AWS_ACCESS_KEY_ID และ AWS_SECRET_ACCESS_KEY บน Render",
-          !statusInfo.configured
+          statusInfo.credentialError
+            ? statusInfo.credentialError
+            : statusInfo.configured
+              ? `พร้อมอัปโหลดเข้า ${statusInfo.bucket} (${overviewInfo.actor || "admin"})`
+              : "ยืนยันสิทธิ์ Admin แล้ว — กรุณาตั้งค่า AWS_ACCESS_KEY_ID และ AWS_SECRET_ACCESS_KEY บน Render",
+          Boolean(statusInfo.credentialError || !statusInfo.configured)
         );
       }
     } catch (err) {
@@ -532,6 +538,9 @@ export function renderTigrisAdminUpload(container, { getSupabaseSession = () => 
       const res = await uploader.ensureCors();
       setStatusMessage(`ตั้งค่า CORS บน Bucket ${res.bucket} สำหรับ ${res.allowedOrigins.join(", ")} สำเร็จ`);
     } catch (err) {
+      if (err.status === 403) {
+        relayCheckbox.checked = true;
+      }
       setStatusMessage("ตั้งค่า CORS ไม่สำเร็จ: " + err.message, true);
     } finally {
       corsBtn.disabled = false;

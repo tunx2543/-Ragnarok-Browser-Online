@@ -178,28 +178,88 @@ function createFakeS3Backend() {
   };
 }
 
-test("Tigris config defaults, 64MB part size constant, and key sanitization", () => {
+test("Tigris config defaults, credential sanitization against newlines/quotes, and validation without secret leakage", () => {
   const unconfigured = getTigrisConfig({});
   assert.equal(unconfigured.endpoint, DEFAULT_TIGRIS_ENDPOINT);
   assert.equal(unconfigured.bucket, DEFAULT_TIGRIS_BUCKET);
   assert.equal(unconfigured.configured, false);
+  assert.equal(unconfigured.validationError, null);
   assert.equal(TIGRIS_PART_SIZE_BYTES, 64 * 1024 * 1024);
   assert.equal(CLIENT_PART_SIZE, 64 * 1024 * 1024);
 
   const configured = getTigrisConfig({
-    AWS_ACCESS_KEY_ID: "tid_key",
-    AWS_SECRET_ACCESS_KEY: "tsec_secret",
-    AWS_ENDPOINT_URL_S3: "https://t3.storage.dev/",
-    AWS_S3_BUCKET: "ro-game-assets"
+    AWS_ACCESS_KEY_ID: '  "tid_key_clean" \r\n',
+    AWS_SECRET_ACCESS_KEY: " 'tsec_secret-+_/=clean'\n",
+    AWS_ENDPOINT_URL_S3: "https://t3.storage.dev/\n",
+    AWS_S3_BUCKET: " ro-game-assets ",
+    AWS_REGION: "auto\r\n"
   });
   assert.equal(configured.configured, true);
+  assert.equal(configured.validationError, null);
+  assert.equal(configured.accessKeyId, "tid_key_clean");
+  assert.equal(configured.secretAccessKey, "tsec_secret-+_/=clean");
   assert.equal(configured.endpoint, "https://t3.storage.dev");
+  assert.equal(configured.bucket, "ro-game-assets");
+  assert.equal(configured.region, "auto");
+  assert.ok(configured.sanitizedFields.includes("AWS_ACCESS_KEY_ID"));
+
+  // Whitespace-only TIGRIS_ACCESS_KEY_ID falls back to AWS_ACCESS_KEY_ID
+  const fallbackCfg = getTigrisConfig({
+    TIGRIS_ACCESS_KEY_ID: "   \n ",
+    AWS_ACCESS_KEY_ID: "tid_fallback",
+    AWS_SECRET_ACCESS_KEY: "tsec_fallback"
+  });
+  assert.equal(fallbackCfg.configured, true);
+  assert.equal(fallbackCfg.accessKeyId, "tid_fallback");
+
+  // Embedded newline/invalid char inside secret rejects safely and NEVER leaks secret value
+  const secretSentinel = "tsec_SUPER_SECRET_NEVER_LOG\nTAIL";
+  const badSecretCfg = getTigrisConfig({
+    TIGRIS_ACCESS_KEY_ID: "tid_valid",
+    TIGRIS_SECRET_ACCESS_KEY: secretSentinel
+  });
+  assert.equal(badSecretCfg.configured, false);
+  assert.ok(badSecretCfg.validationError);
+  assert.equal(badSecretCfg.validationError.includes("SUPER_SECRET"), false);
+
+  const badKeyCfg = getTigrisConfig({
+    TIGRIS_ACCESS_KEY_ID: "tid_has\nnewline",
+    TIGRIS_SECRET_ACCESS_KEY: "tsec_valid"
+  });
+  assert.equal(badKeyCfg.configured, false);
+  assert.match(badKeyCfg.validationError, /Access Key ID/);
 
   assert.equal(sanitizeObjectKey("/data.grf"), "data.grf");
   assert.equal(sanitizeObjectKey("official_data.grf"), "official_data.grf");
   assert.throws(() => sanitizeObjectKey("../etc/passwd"));
   assert.throws(() => sanitizeObjectKey("C:\\data.grf"));
   assert.throws(() => sanitizeObjectKey(""));
+});
+
+test("TigrisMultipartService translates AccessDenied 403 on PutBucketCors cleanly", async () => {
+  const deniedClient = {
+    async send() {
+      const err = new Error("Access Denied.");
+      err.name = "AccessDenied";
+      err.$metadata = { httpStatusCode: 403 };
+      throw err;
+    }
+  };
+  const service = new TigrisMultipartService({
+    config: {
+      endpoint: DEFAULT_TIGRIS_ENDPOINT,
+      bucket: DEFAULT_TIGRIS_BUCKET,
+      region: "auto",
+      accessKeyId: "tid_test",
+      secretAccessKey: "tsec_test",
+      configured: true
+    },
+    client: deniedClient
+  });
+  await assert.rejects(
+    () => service.ensureBucketCors(["https://example.com"]),
+    err => err.status === 403 && /Server Relay/.test(err.message)
+  );
 });
 
 test("TigrisMultipartService enforces size match before CompleteMultipartUpload and verifies HeadObject", async () => {

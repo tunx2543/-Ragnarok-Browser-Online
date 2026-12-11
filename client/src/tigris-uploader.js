@@ -62,7 +62,8 @@ function defaultXhrPut(url, blob, { onProgress, signal, headers = {} } = {}) {
 
     xhr.open("PUT", url, true);
     for (const [k, v] of Object.entries(headers)) {
-      xhr.setRequestHeader(k, v);
+      const cleanVal = String(v ?? "").replace(/[\r\n\u0000-\u001f\u007f]/g, "").trim();
+      if (cleanVal) xhr.setRequestHeader(k, cleanVal);
     }
     xhr.upload.onprogress = evt => {
       if (evt.lengthComputable) onProgress?.(evt.loaded, evt.total);
@@ -115,7 +116,8 @@ export class TigrisMultipartUploader {
   }
 
   async _api(path, { method = "GET", body } = {}) {
-    const token = await this.getAuthToken();
+    const rawToken = await this.getAuthToken();
+    const token = rawToken ? String(rawToken).replace(/[\r\n\u0000-\u001f\u007f]/g, "").trim() : "";
     const headers = {};
     if (token) headers.Authorization = `Bearer ${token}`;
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -324,7 +326,8 @@ export class TigrisMultipartUploader {
             });
           }
 
-          const token = await this.getAuthToken();
+          const rawToken = await this.getAuthToken();
+          const token = rawToken ? String(rawToken).replace(/[\r\n\u0000-\u001f\u007f]/g, "").trim() : "";
           const onPartProgress = loaded => {
             const totalNow = uploadedBytes + loaded;
             const elapsedSec = Math.max(0.1, (Date.now() - sessionStartAt) / 1000);

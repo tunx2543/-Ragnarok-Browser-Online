@@ -17,20 +17,98 @@ export const DEFAULT_TIGRIS_BUCKET = "ro-game-assets";
 export const DEFAULT_TIGRIS_REGION = "auto";
 export const TIGRIS_PART_SIZE_BYTES = 64 * 1024 * 1024; // 64 MiB
 
-export function getTigrisConfig(env = process.env) {
-  const endpoint = (env.TIGRIS_ENDPOINT || env.AWS_ENDPOINT_URL_S3 || DEFAULT_TIGRIS_ENDPOINT).replace(/\/$/, "");
-  const bucket = env.TIGRIS_BUCKET || env.AWS_S3_BUCKET || DEFAULT_TIGRIS_BUCKET;
-  const region = env.TIGRIS_REGION || env.AWS_REGION || DEFAULT_TIGRIS_REGION;
-  const accessKeyId = env.TIGRIS_ACCESS_KEY_ID || env.AWS_ACCESS_KEY_ID || "";
-  const secretAccessKey = env.TIGRIS_SECRET_ACCESS_KEY || env.AWS_SECRET_ACCESS_KEY || "";
-
+function normalizeEnvValue(raw) {
+  if (raw === undefined || raw === null) return { value: "", sanitized: false };
+  const rawStr = String(raw);
+  let trimmed = rawStr.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
   return {
+    value: trimmed,
+    sanitized: trimmed !== rawStr
+  };
+}
+
+function pickEnv(env, keys) {
+  for (const k of keys) {
+    const { value, sanitized } = normalizeEnvValue(env?.[k]);
+    if (value) return { value, key: k, sanitized };
+  }
+  return { value: "", key: null, sanitized: false };
+}
+
+function hasInvalidHeaderChars(value) {
+  // Printable ASCII without spaces/control chars (HTTP token/SigV4 credential safe)
+  return !/^[\x21-\x7E]+$/.test(value);
+}
+
+export function validateTigrisConfig(config) {
+  if (!config.accessKeyId || !config.secretAccessKey) {
+    return null;
+  }
+  if (hasInvalidHeaderChars(config.accessKeyId)) {
+    return `Access Key ID (${config.accessKeySource || "AWS_ACCESS_KEY_ID"}) มีช่องว่าง, newline หรืออักขระต้องห้ามแฝง (ความยาว ${config.accessKeyId.length})`;
+  }
+  if (hasInvalidHeaderChars(config.secretAccessKey)) {
+    return `Secret Access Key (${config.secretKeySource || "AWS_SECRET_ACCESS_KEY"}) มีช่องว่าง, newline หรืออักขระต้องห้ามแฝง (ความยาว ${config.secretAccessKey.length})`;
+  }
+  if (!/^[A-Za-z0-9-]+$/.test(config.region)) {
+    return `Region (${config.region}) ไม่ถูกต้อง (ควรเป็น "auto")`;
+  }
+  let parsedEndpoint;
+  try {
+    parsedEndpoint = new URL(config.endpoint);
+  } catch {
+    return `Endpoint (${config.endpoint}) ไม่ใช่ URL ที่ถูกต้อง`;
+  }
+  if (parsedEndpoint.protocol !== "https:" && parsedEndpoint.protocol !== "http:") {
+    return `Endpoint (${config.endpoint}) ต้องใช้ https:// หรือ http://`;
+  }
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(config.bucket)) {
+    return `ชื่อ Bucket (${config.bucket}) ไม่ถูกต้องตามมาตรฐาน S3`;
+  }
+  return null;
+}
+
+export function getTigrisConfig(env = process.env) {
+  const ep = pickEnv(env, ["TIGRIS_ENDPOINT", "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]);
+  const bkt = pickEnv(env, ["TIGRIS_BUCKET", "AWS_S3_BUCKET", "S3_BUCKET"]);
+  const reg = pickEnv(env, ["TIGRIS_REGION", "AWS_REGION"]);
+  const ak = pickEnv(env, ["TIGRIS_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"]);
+  const sk = pickEnv(env, ["TIGRIS_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY"]);
+
+  const endpoint = (ep.value || DEFAULT_TIGRIS_ENDPOINT).replace(/\/+$/, "");
+  const bucket = bkt.value || DEFAULT_TIGRIS_BUCKET;
+  const region = reg.value || DEFAULT_TIGRIS_REGION;
+  const accessKeyId = ak.value;
+  const secretAccessKey = sk.value;
+
+  const config = {
     endpoint,
     bucket,
     region,
     accessKeyId,
     secretAccessKey,
-    configured: Boolean(accessKeyId && secretAccessKey && bucket && endpoint)
+    accessKeySource: ak.key,
+    secretKeySource: sk.key,
+    sanitizedFields: [
+      ep.sanitized && ep.key,
+      bkt.sanitized && bkt.key,
+      reg.sanitized && reg.key,
+      ak.sanitized && ak.key,
+      sk.sanitized && sk.key
+    ].filter(Boolean)
+  };
+
+  const validationError = validateTigrisConfig(config);
+  return {
+    ...config,
+    validationError,
+    configured: Boolean(accessKeyId && secretAccessKey && bucket && endpoint && !validationError)
   };
 }
 
@@ -51,6 +129,8 @@ export function sanitizeObjectKey(rawKey) {
 
 export function createTigrisS3Client(config = getTigrisConfig()) {
   if (!config.configured) return null;
+  const validationError = validateTigrisConfig(config);
+  if (validationError) return null;
   return new S3Client({
     region: config.region,
     endpoint: config.endpoint,
@@ -64,12 +144,22 @@ export function createTigrisS3Client(config = getTigrisConfig()) {
 
 export class TigrisMultipartService {
   constructor({ config = getTigrisConfig(), client = null, presigner = getSignedUrl } = {}) {
-    this.config = config;
-    this.client = client || createTigrisS3Client(config);
+    const validationError = config.validationError ?? validateTigrisConfig(config);
+    this.config = {
+      ...config,
+      validationError,
+      configured: Boolean(config.accessKeyId && config.secretAccessKey && config.bucket && config.endpoint && !validationError)
+    };
+    this.client = client || createTigrisS3Client(this.config);
     this.presigner = presigner;
   }
 
   _requireClient() {
+    if (this.config.validationError) {
+      const err = new Error(this.config.validationError);
+      err.status = 400;
+      throw err;
+    }
     if (!this.client || !this.config.configured) {
       const err = new Error("ยังไม่ได้ตั้งค่า Environment Variables ของ Tigris (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)");
       err.status = 503;
@@ -313,22 +403,35 @@ export class TigrisMultipartService {
     const client = this._requireClient();
     const origins = allowedOrigins.filter(o => typeof o === "string" && /^https?:\/\//i.test(o));
     if (!origins.length) throw new Error("ไม่พบ Origin ที่ถูกต้องสำหรับตั้งค่า CORS");
-    await client.send(
-      new PutBucketCorsCommand({
-        Bucket: this.config.bucket,
-        CORSConfiguration: {
-          CORSRules: [
-            {
-              AllowedHeaders: ["*"],
-              AllowedMethods: ["GET", "PUT", "HEAD"],
-              AllowedOrigins: origins,
-              ExposeHeaders: ["ETag", "Content-Length"],
-              MaxAgeSeconds: 3600
-            }
-          ]
-        }
-      })
-    );
-    return { updated: true, bucket: this.config.bucket, allowedOrigins: origins };
+    try {
+      await client.send(
+        new PutBucketCorsCommand({
+          Bucket: this.config.bucket,
+          CORSConfiguration: {
+            CORSRules: [
+              {
+                AllowedHeaders: ["*"],
+                AllowedMethods: ["GET", "PUT", "HEAD"],
+                AllowedOrigins: origins,
+                ExposeHeaders: ["ETag", "Content-Length"],
+                MaxAgeSeconds: 3600
+              }
+            ]
+          }
+        })
+      );
+      return { updated: true, bucket: this.config.bucket, allowedOrigins: origins };
+    } catch (err) {
+      const status = err?.$metadata?.httpStatusCode;
+      if (status === 403 || err?.name === "AccessDenied") {
+        const denied = new Error(
+          `Access Key นี้ไม่มีสิทธิ์แก้ Bucket CORS โดยตรง (403 Access Denied) — สามารถตั้งค่า CORS ใน Tigris Console หรือเลือก "ใช้ Server Relay" เพื่ออัปโหลดได้ทันที`
+        );
+        denied.status = 403;
+        denied.name = "AccessDenied";
+        throw denied;
+      }
+      throw err;
+    }
   }
 }

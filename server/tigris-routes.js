@@ -37,8 +37,9 @@ export function createTigrisRouter({
   supabaseUrl = (process.env.SUPABASE_URL || "").replace(/\/$/, ""),
   env = process.env
 } = {}) {
-  const sessionSecret = env.ADMIN_SESSION_SECRET
-    ? Buffer.from(env.ADMIN_SESSION_SECRET, "utf8")
+  const adminSecretRaw = String(env.ADMIN_SESSION_SECRET || "").trim();
+  const sessionSecret = adminSecretRaw
+    ? Buffer.from(adminSecretRaw, "utf8")
     : crypto.randomBytes(32);
 
   function signAdminToken(actor) {
@@ -77,9 +78,9 @@ export function createTigrisRouter({
   }
 
   async function authenticateAdmin(req) {
-    const header = req.headers.authorization || "";
+    const header = String(req.headers.authorization || "");
     const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-    if (!token) {
+    if (!token || /[\r\n\u0000-\u001f\u007f]/.test(token)) {
       return { ok: false, status: 401, error: "กรุณายืนยันตัวตนผู้ดูแลระบบก่อนใช้งาน" };
     }
 
@@ -106,11 +107,14 @@ export function createTigrisRouter({
     if (!url.pathname.startsWith("/api/admin/tigris")) return false;
 
     const cfg = tigris.config;
-    const passcodeConfigured = Boolean(env.ADMIN_UPLOAD_PASSCODE);
+    const configuredPasscode = String(env.ADMIN_UPLOAD_PASSCODE || "").trim();
+    const passcodeConfigured = Boolean(configuredPasscode);
 
     if (url.pathname === "/api/admin/tigris/status" && req.method === "GET") {
       json(res, 200, {
         configured: cfg.configured,
+        credentialError: cfg.validationError || null,
+        sanitizedFields: cfg.sanitizedFields || [],
         endpoint: cfg.endpoint,
         bucket: cfg.bucket,
         region: cfg.region,
@@ -130,9 +134,8 @@ export function createTigrisRouter({
           return true;
         }
         const input = await readJsonBody(req);
-        const configuredPasscode = env.ADMIN_UPLOAD_PASSCODE || "";
         if (configuredPasscode) {
-          if (typeof input.passcode !== "string" || !input.passcode || !timingSafeEquals(input.passcode, configuredPasscode)) {
+          if (typeof input.passcode !== "string" || !input.passcode || !timingSafeEquals(input.passcode.trim(), configuredPasscode)) {
             json(res, 401, { error: "รหัสผ่าน Admin Upload ไม่ถูกต้อง" });
             return true;
           }
