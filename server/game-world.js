@@ -473,7 +473,7 @@ export class GameWorldServer {
       account: { id: account.id, email: account.email, gmLevel: account.gmLevel },
       mode: this.mode,
       persistenceMode,
-      rathenaConnected: persistenceMode === "rathena-mysql",
+      rathenaConnected: Boolean(rathenaAccountId && this.rathenaDb?.isRathenaConfigured?.()),
       characters: account.characters.map(c => this._serializeChar(c))
     });
   }
