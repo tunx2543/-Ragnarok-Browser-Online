@@ -322,49 +322,71 @@ requestPersistentStorage().finally(refreshCacheStatus);
 // Persistent shared Ragnarok asset library (Supabase Storage).
 async function loadPersistentAssetLibrary() {
   const status = document.querySelector("#ro-library-status");
+  const archiveHost = document.querySelector("#tigris-archive-status");
   if (!supabase) {
-    status.textContent = "ยังไม่ได้ตั้งค่า Supabase Client — ใช้งานไฟล์ GRF จากเครื่องโดยตรง";
+    status.textContent = "ยังไม่ได้ตั้งค่า Supabase Client — ต้องเข้าสู่ระบบก่อนอ่าน GRF จาก Tigris";
     document.querySelector("#ro-library-picker").hidden = true;
     document.querySelector("#ro-library-import").hidden = true;
+    if (archiveHost) archiveHost.textContent = "Tigris: ต้องเข้าสู่ระบบผู้เล่นก่อนโหลดคลัง GRF";
     return;
   }
+
+  let assetCount = 0;
+  let libraryNote = "";
   try {
     const records = await fetchRoAssetManifest();
-    const count = vfs.mountAssetLibrary(records);
-    let archiveStatus = "";
-    try {
-      const archives = await fetchTigrisObjects("archives/");
-      const grfObjects = archives.filter(item => /\\.(grf|gpf)$/i.test(item.key)).sort((a, b) => {
+    assetCount = vfs.mountAssetLibrary(records);
+  } catch (error) {
+    libraryNote = "Supabase Asset Library โหลดไม่สำเร็จ: " + error.message;
+  }
+
+  try {
+    const archives = await fetchTigrisObjects("");
+    const grfObjects = archives
+      .filter(item => /(?:^|\\/)data\\.grf$/i.test(item.key) ||
+        /(?:^|\\/)official_data\\.grf$/i.test(item.key) ||
+        /\\.(grf|gpf)$/i.test(item.key))
+      .sort((a, b) => {
         const priority = key => /official_data\\.grf$/i.test(key) ? 0 : /data\\.grf$/i.test(key) ? 2 : 1;
         return priority(a.key) - priority(b.key) || a.key.localeCompare(b.key);
       });
-      for (const object of grfObjects) {
-        const mounted = await vfs.mountRemoteGrf(object.key, object.size, info => {
-          status.textContent = `กำลังอ่าน ${object.key}: ${info.message || info.stage}`;
-        });
-        archiveStatus += ` · Tigris ${mounted.name} (${mounted.entries.toLocaleString()} entries)`;
-      }
-      const archiveHost = document.querySelector("#tigris-archive-status");
-      if (archiveHost) archiveHost.textContent = archives.length
-        ? `Tigris: พบ ${archives.length} object ใน archives/ ${archiveStatus}`
-        : "Tigris: ยังไม่พบ GRF ใน archives/ — อัปโหลดไฟล์ไปที่ ro-game-assets/archives/data.grf";
-    } catch (storageError) {
-      const archiveHost = document.querySelector("#tigris-archive-status");
-      if (archiveHost) archiveHost.textContent = "Tigris ยังอ่านไม่ได้: " + storageError.message;
+
+    const mountedNames = [];
+    for (let i = 0; i < grfObjects.length; i++) {
+      const object = grfObjects[i];
+      const mounted = await vfs.mountRemoteGrf(object.key, object.size, info => {
+        status.textContent = `กำลังอ่าน ${object.key}: ${info.message || info.stage}`;
+      });
+      mountedNames.push(`${mounted.name} (${mounted.entries.toLocaleString()} entries)`);
     }
-    status.textContent = count
-      ? `คลัง Asset พร้อมใช้ ${count.toLocaleString()} รายการ · Supabase เดิม + Tigris${archiveStatus}`
-      : `ยังไม่มี Asset รายชิ้นใน Manifest · Tigris${archiveStatus}`;
+
+    if (archiveHost) {
+      archiveHost.textContent = mountedNames.length
+        ? `Tigris: โหลด GRF สำเร็จ ${mountedNames.join(" · ")}`
+        : "Tigris: ไม่พบ data.grf หรือ official_data.grf ใน Bucket root หรือ archives/";
+    }
+  } catch (storageError) {
+    if (archiveHost) archiveHost.textContent = "Tigris ยังอ่านไม่ได้: " + storageError.message;
+  }
+
+  try {
     const { data: { user } } = await supabase.auth.getUser();
     const isGm = (user?.email || "").toLowerCase() === GM_EMAIL;
     document.querySelector("#ro-library-picker").hidden = !isGm;
     document.querySelector("#ro-library-import").hidden = !isGm;
-    updateCharPreview();
-    if (vfs.hasLocalGrf && !document.querySelector('[data-pane="inspector"]').hidden) {
-      openInspectorView();
-    }
-  } catch (error) {
-    status.textContent = "โหลดคลังถาวรไม่สำเร็จ: " + error.message;
+  } catch {
+    document.querySelector("#ro-library-picker").hidden = true;
+    document.querySelector("#ro-library-import").hidden = true;
+  }
+
+  status.textContent = [
+    assetCount ? `คลัง Asset พร้อมใช้ ${assetCount.toLocaleString()} รายการ` : "ไม่มี Asset รายชิ้นใน Manifest",
+    vfs.mounted ? "GRF จาก Tigris/เครื่องพร้อมอ่าน" : "ยังไม่มี GRF ที่ Mount",
+    libraryNote
+  ].filter(Boolean).join(" · ");
+  updateCharPreview();
+  if (vfs.mounted && !document.querySelector('[data-pane="inspector"]').hidden) {
+    openInspectorView();
   }
 }
 
