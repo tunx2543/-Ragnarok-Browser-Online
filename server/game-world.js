@@ -933,6 +933,9 @@ export class GameWorldServer {
         !this._isWalkableMapCell(mapInst, tx, ty)) {
       return this._send(session.ws, { type: "toast", message: "ตำแหน่งนี้เดินไปไม่ได้" });
     }
+    const now = Date.now();
+    if (now - (session.lastMoveAt || 0) < 100) return;
+    session.lastMoveAt = now;
     const path = this._findWalkablePath(mapInst, char.x, char.y, tx, ty);
     if (!path) return this._send(session.ws, { type: "toast", message: "ไม่พบเส้นทางเดินไปยังตำแหน่งนี้" });
     session.movePath = path;
