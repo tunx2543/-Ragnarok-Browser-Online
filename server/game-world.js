@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
 import {
   RO_ITEMS,
@@ -190,7 +191,9 @@ export class GameWorldServer {
         attackTargetId: null,
         nextAttackAt: 0,
         skillCooldowns: new Map(),
-        lastChatAt: 0
+        lastChatAt: 0,
+        lastPersistAt: 0,
+        persistInFlight: false
       };
       this.clients.set(ws, session);
       this._send(ws, {
@@ -208,7 +211,9 @@ export class GameWorldServer {
 
       ws.on("close", () => {
         if (session.char) {
-          this._persistCharIfLinked(session.account, session.char).catch(() => {});
+          this._persistCharIfLinked(session.account, session.char).catch(err => {
+            console.warn("[save] disconnect save failed:", err?.message || err);
+          });
           const mapName = session.char.map;
           this._broadcastToMap(mapName, { type: "entity:remove", id: session.char.id }, session.char.id);
         }
@@ -312,27 +317,69 @@ export class GameWorldServer {
   }
 
   async _persistCharIfLinked(account, char) {
-    if (!account?.rathenaAccountId || !this.rathenaDb?.saveRathenaCharacter) {
-      return { saved: false, reason: "rathena_not_connected" };
+    if (!account?.supabaseToken || !this.supabaseRequest) {
+      return { saved: false, reason: "supabase_user_session_missing" };
     }
-    return this.rathenaDb.saveRathenaCharacter(account.rathenaAccountId, char);
+    const userId = encodeURIComponent(account.id);
+    const charId = encodeURIComponent(char.id);
+    await this.supabaseRequest(
+      `/rest/v1/ro_player_characters?on_conflict=user_id,char_id`,
+      {
+        token: account.supabaseToken,
+        method: "POST",
+        body: {
+          user_id: account.id,
+          char_id: char.id,
+          character_data: char,
+          updated_at: new Date().toISOString()
+        }
+      }
+    );
+
+    let savedToRathena = false;
+    let rathenaReason = "rathena_not_linked";
+    if (account.rathenaAccountId && this.rathenaDb?.saveRathenaCharacter && this.rathenaDb?.isRathenaConfigured?.()) {
+      const mirror = await this.rathenaDb.saveRathenaCharacter(account.rathenaAccountId, char);
+      savedToRathena = Boolean(mirror?.saved);
+      rathenaReason = mirror?.reason || null;
+    }
+    return { saved: true, savedToSupabase: true, savedToRathena, rathenaReason };
+  }
+
+  async _deletePersistentChar(account, char) {
+    if (!account?.supabaseToken || !this.supabaseRequest) return { deleted: false, reason: "supabase_user_session_missing" };
+    await this.supabaseRequest(
+      `/rest/v1/ro_player_characters?user_id=eq.${encodeURIComponent(account.id)}&char_id=eq.${encodeURIComponent(char.id)}`,
+      { token: account.supabaseToken, method: "DELETE" }
+    );
+    if (account.rathenaAccountId && char.rathenaCharId && this.rathenaDb?.deleteRathenaCharacter) {
+      await this.rathenaDb.deleteRathenaCharacter(account.rathenaAccountId, char.rathenaCharId).catch(err => {
+        console.warn("[save] rAthena mirror delete failed:", err?.message || err);
+      });
+    }
+    return { deleted: true };
   }
 
   async _handleCharSave(session) {
     if (!session.char) return;
-    const res = await this._persistCharIfLinked(session.account, session.char);
-    if (res.saved) {
+    try {
+      const res = await this._persistCharIfLinked(session.account, session.char);
+      if (!res.saved) {
+        return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, message: "ยังบันทึกไม่ได้ กรุณาเข้าสู่ระบบใหม่" });
+      }
       return this._send(session.ws, {
         type: "char:saved",
-        savedToRathena: true,
-        message: "บันทึกตัวละครลงฐานข้อมูล rAthena MySQL สำเร็จ"
+        saved: true,
+        savedToSupabase: true,
+        savedToRathena: res.savedToRathena,
+        message: res.savedToRathena
+          ? "บันทึกตัวละครลง Supabase และ rAthena MySQL แล้ว"
+          : "บันทึกตัวละครลงฐานข้อมูลถาวร Supabase แล้ว"
       });
+    } catch (error) {
+      console.error("[save] character save failed:", error?.message || error);
+      return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, message: "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง" });
     }
-    return this._send(session.ws, {
-      type: "char:saved",
-      savedToRathena: false,
-      message: "บันทึกข้อมูลชั่วคราวในเซสชันเซิร์ฟเวอร์แล้ว (ยังไม่เชื่อมต่อ rAthena MySQL — ข้อมูลไม่ได้เขียนลงฐานข้อมูลถาวร)"
-    });
   }
 
   async _handleAuth(session, msg) {
@@ -341,6 +388,7 @@ export class GameWorldServer {
     let email = "adventurer@local";
     let gmLevel = 0;
     let rathenaAccountId = null;
+    let supabaseToken = null;
 
     if (msg.token && this.authenticateToken) {
       const auth = await this.authenticateToken(msg.token);
@@ -348,6 +396,7 @@ export class GameWorldServer {
         return this._send(session.ws, { type: "auth:error", message: "Supabase session ไม่ถูกต้องหรือหมดอายุ" });
       }
       accountId = auth.user.id;
+      supabaseToken = auth.token;
       email = auth.user.email || accountId;
       if (this._isGmEmail(email)) gmLevel = 99;
       if (this.getProfile && this.findRathenaAccount) {
@@ -377,12 +426,44 @@ export class GameWorldServer {
     }
 
     const account = this._getOrCreateAccount(accountId, email, gmLevel, rathenaAccountId);
-    let persistenceMode = "session-memory";
-    if (rathenaAccountId && this.rathenaDb?.loadRathenaCharacters && this.rathenaDb?.isRathenaConfigured?.()) {
-      const dbChars = await this.rathenaDb.loadRathenaCharacters(rathenaAccountId).catch(() => null);
-      if (Array.isArray(dbChars)) {
-        account.characters = dbChars;
-        persistenceMode = "rathena-mysql";
+    account.supabaseToken = supabaseToken;
+    let persistenceMode = supabaseToken ? "supabase-postgres" : "session-memory";
+
+    if (supabaseToken && this.supabaseRequest) {
+      try {
+        const rows = await this.supabaseRequest(
+          `/rest/v1/ro_player_characters?select=char_id,character_data&user_id=eq.${encodeURIComponent(accountId)}&order=created_at.asc`,
+          { token: supabaseToken }
+        );
+        if (!Array.isArray(rows)) throw new Error("Character storage returned an invalid response");
+        account.characters = rows
+          .filter(row => row?.character_data && typeof row.character_data === "object")
+          .map(row => ({
+            ...row.character_data,
+            id: String(row.char_id),
+            accountId,
+            gmLevel
+          }));
+        persistenceMode = "supabase-postgres";
+
+        // One-time import for accounts already linked to a configured rAthena database.
+        if (rows.length === 0 && rathenaAccountId && this.rathenaDb?.loadRathenaCharacters && this.rathenaDb?.isRathenaConfigured?.()) {
+          const legacyChars = await this.rathenaDb.loadRathenaCharacters(rathenaAccountId);
+          if (Array.isArray(legacyChars) && legacyChars.length) {
+            for (const char of legacyChars.slice(0, 6)) {
+              char.accountId = accountId;
+              const saved = await this._persistCharIfLinked(account, char);
+              if (!saved.saved) throw new Error("Could not import existing rAthena characters");
+            }
+            account.characters = legacyChars.slice(0, 6);
+          }
+        }
+      } catch (error) {
+        console.error("[auth] persistent character load failed:", error?.message || error);
+        return this._send(session.ws, {
+          type: "auth:error",
+          message: "โหลดข้อมูลตัวละครจากฐานข้อมูลไม่สำเร็จ ระบบจะไม่สร้างตัวละครใหม่ทับข้อมูลเดิม กรุณาลองเข้าสู่ระบบอีกครั้ง"
+        });
       }
     }
 
@@ -428,7 +509,7 @@ export class GameWorldServer {
     const hairId = clamp(Number(msg.hairId) || 1, 1, 25);
 
     const char = {
-      id: this._uid("char"),
+      id: `char_${randomUUID()}`,
       accountId: acc.id,
       kind: "player",
       name,
@@ -474,7 +555,16 @@ export class GameWorldServer {
     char.sp = d.maxSp;
 
     acc.characters.push(char);
-    await this._persistCharIfLinked(acc, char).catch(() => {});
+    if (acc.supabaseToken) {
+      try {
+        const saved = await this._persistCharIfLinked(acc, char);
+        if (!saved.saved) throw new Error("Persistent save unavailable");
+      } catch (error) {
+        acc.characters.pop();
+        console.error("[save] new character save failed:", error?.message || error);
+        return this._send(session.ws, { type: "error", message: "สร้างตัวละครไม่สำเร็จ เพราะบันทึกฐานข้อมูลไม่ได้ กรุณาลองใหม่" });
+      }
+    }
     this._send(session.ws, {
       type: "char:list",
       characters: acc.characters.map(c => this._serializeChar(c))
@@ -485,11 +575,18 @@ export class GameWorldServer {
     const acc = session.account;
     const idx = acc.characters.findIndex(c => c.id === msg.charId);
     if (idx < 0) return;
-    const [removed] = acc.characters.splice(idx, 1);
-    if (session.char?.id === msg.charId) session.char = null;
-    if (acc.rathenaAccountId && removed?.rathenaCharId && this.rathenaDb?.deleteRathenaCharacter) {
-      await this.rathenaDb.deleteRathenaCharacter(acc.rathenaAccountId, removed.rathenaCharId).catch(() => {});
+    const removed = acc.characters[idx];
+    if (acc.supabaseToken) {
+      try {
+        const result = await this._deletePersistentChar(acc, removed);
+        if (!result.deleted) throw new Error("Persistent delete unavailable");
+      } catch (error) {
+        console.error("[save] character delete failed:", error?.message || error);
+        return this._send(session.ws, { type: "error", message: "ลบตัวละครไม่สำเร็จ ฐานข้อมูลยังไม่ได้ยืนยันการลบ" });
+      }
     }
+    acc.characters.splice(idx, 1);
+    if (session.char?.id === msg.charId) session.char = null;
     this._send(session.ws, {
       type: "char:list",
       characters: acc.characters.map(c => this._serializeChar(c))
@@ -1287,6 +1384,13 @@ export class GameWorldServer {
     for (const [ws, session] of this.clients) {
       const char = session.char;
       if (!char) continue;
+      if (session.account?.supabaseToken && now - session.lastPersistAt >= 30000 && !session.persistInFlight) {
+        session.lastPersistAt = now;
+        session.persistInFlight = true;
+        this._persistCharIfLinked(session.account, char)
+          .catch(err => console.warn("[save] autosave failed:", err?.message || err))
+          .finally(() => { session.persistInFlight = false; });
+      }
       const mapInst = this.maps.get(char.map);
       if (!mapInst) continue;
 
