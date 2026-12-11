@@ -455,7 +455,7 @@ export class GameWorldServer {
     try {
       const res = await this._persistCharIfLinked(session.account, session.char);
       if (!res.saved) {
-        return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, message: "ยังบันทึกไม่ได้ กรุณาเข้าสู่ระบบใหม่" });
+        return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, savedToRathena: false, message: "ยังบันทึกไม่ได้ กรุณาเข้าสู่ระบบใหม่" });
       }
       return this._send(session.ws, {
         type: "char:saved",
@@ -468,7 +468,7 @@ export class GameWorldServer {
       });
     } catch (error) {
       console.error("[save] character save failed:", error?.message || error);
-      return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, message: "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง" });
+      return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, savedToRathena: false, message: "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง" });
     }
   }
 
