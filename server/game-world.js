@@ -105,6 +105,24 @@ export class GameWorldServer {
     return Boolean(nav.walkable[index >> 3] & (1 << (index & 7)));
   }
 
+  _findNearestWalkableCell(mapInstance, x, y, maxRadius = 32) {
+    const nav = mapInstance?.navigation;
+    if (!nav) return null;
+    const originX = clamp(Math.floor(Number(x) || 0), 0, nav.width - 1);
+    const originY = clamp(Math.floor(Number(y) || 0), 0, nav.height - 1);
+    if (this._isWalkableMapCell(mapInstance, originX, originY)) return { x: originX, y: originY };
+    for (let radius = 1; radius <= maxRadius; radius++) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+          const cx = originX + dx, cy = originY + dy;
+          if (this._isWalkableMapCell(mapInstance, cx, cy)) return { x: cx, y: cy };
+        }
+      }
+    }
+    return null;
+  }
+
   _pickWalkableSpawn(mapInstance, area = null, near = null, ignoreMobId = null) {
     const nav = mapInstance?.navigation;
     if (!nav) return null;
@@ -178,6 +196,22 @@ export class GameWorldServer {
     const mapInst = this._ensureMap(mapName);
     if (!mapInst.navigation) {
       mapInst.navigation = { width, height, walkable };
+      // A configured default spawn can land on a cliff, water, or blocked GAT cell.
+      // Relocate players to the nearest real walkable cell as soon as this map's GAT arrives.
+      for (const [, other] of this.clients) {
+        const player = other.char;
+        if (!player || player.map !== mapName || this._isWalkableMapCell(mapInst, player.x, player.y)) continue;
+        const safe = this._findNearestWalkableCell(mapInst, player.x, player.y);
+        if (!safe) {
+          this._send(other.ws, { type: "map:navigation:error", message: "แผนที่นี้ไม่มีช่องเดินได้ใกล้จุดเกิด" });
+          continue;
+        }
+        player.x = player.targetX = safe.x;
+        player.y = player.targetY = safe.y;
+        player.action = "idle";
+        this._send(other.ws, { type: "char:update", char: this._serializeChar(player) });
+        this._broadcastToMap(mapName, { type: "entity:upsert", entity: this._publicPlayer(player) });
+      }
       const spawned = this._initializeMapSpawns(mapInst);
       for (const [, other] of this.clients) {
         if (other.char?.map === mapName) this._sendMapSnapshot(other);
@@ -819,8 +853,17 @@ export class GameWorldServer {
     const tx = Number(msg.x);
     const ty = Number(msg.y);
     if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
-    char.targetX = clamp(tx, 0, 512);
-    char.targetY = clamp(ty, 0, 512);
+    const mapInst = this.maps.get(char.map);
+    const nav = mapInst?.navigation;
+    const safeTarget = nav
+      ? this._findNearestWalkableCell(mapInst, clamp(tx, 0, nav.width - 1), clamp(ty, 0, nav.height - 1), 12)
+      : { x: clamp(tx, 0, 512), y: clamp(ty, 0, 512) };
+    if (!safeTarget) {
+      this._send(session.ws, { type: "move:blocked", map: char.map, x: char.x, y: char.y });
+      return;
+    }
+    char.targetX = safeTarget.x;
+    char.targetY = safeTarget.y;
     session.attackTargetId = null;
   }
 
