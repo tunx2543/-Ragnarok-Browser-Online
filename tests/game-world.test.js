@@ -149,7 +149,7 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
       if (token === "non_gm_token") return { user: { id: "u_player", email: "player@test.local" }, token };
       return null;
     },
-    supabaseRequest: null,
+    supabaseRequest: async () => ({ ok: true }),
     getProfile: async id => (
       id === "u_gm" ? { rathena_account_id: 2000001 } :
       id === "u_player" ? { rathena_account_id: 2000002 } : null
