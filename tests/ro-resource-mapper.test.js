@@ -62,7 +62,7 @@ test("diagnostics count real indexed resources", () => {
 });
 
 test("maps a world map to the exact BGM file declared by mp3nametable.txt", () => {
-  const table = parseMp3NameTable("prontera.rsw#bgm\\\\08.mp3#\\nizlude.rsw#bgm\\\\12.mp3#");
+  const table = parseMp3NameTable(`prontera.rsw#bgm\\\\08.mp3#\nizlude.rsw#bgm\\\\12.mp3#`);
   const tracks = [{ name: "08.mp3" }, { name: "12.mp3" }, { name: "108.mp3" }];
   assert.equal(matchMapBgm("prontera", table, tracks).track.name, "08.mp3");
   assert.equal(matchMapBgm("izlude", table, tracks).track.name, "12.mp3");
