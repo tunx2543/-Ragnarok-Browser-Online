@@ -76,3 +76,89 @@ test("prt_fild08 uses the official Pre-Renewal monster population and map-wide w
     world.close();
   }
 });
+
+
+test("server validates movement destinations against GAT and blocks wall crossing", () => {
+  const world = new GameWorldServer({
+    authenticateToken: async () => null,
+    supabaseRequest: null,
+    findRathenaAccount: null,
+    getProfile: null,
+    isProduction: false
+  });
+  const sent = [];
+  const ws = { readyState: 1, send: raw => sent.push(JSON.parse(raw)) };
+  try {
+    const map = world.maps.get("prt_fild08");
+    map.navigation = makeGrid(8, 8, [[1, 1], [2, 1], [3, 1], [1, 2]]);
+    const char = {
+      id: "move_test", name: "Walker", job: "novice", sex: "M", hairId: 1,
+      baseLv: 1, hp: 50, maxHp: 50, sp: 20, maxSp: 20,
+      stats: { str: 1, agi: 1, vit: 1, int: 1, dex: 1, luk: 1 },
+      equipment: {}, inventory: [], zeny: 0, map: "prt_fild08",
+      x: 1.2, y: 1.2, targetX: 1.2, targetY: 1.2, dir: 0, action: "idle"
+    };
+    const session = { ws, char, attackTargetId: null, account: null };
+    world._handleMove(session, { x: 4, y: 1 });
+    assert.equal(char.targetX, 1.2, "blocked destination must be rejected");
+    assert.ok(sent.some(m => m.type === "toast" && /เดินไปไม่ได้/.test(m.message)));
+
+    world._handleMove(session, { x: 3, y: 1 });
+    assert.equal(char.targetX, 3, "walkable destination should be accepted");
+
+    char.targetX = 3;
+    char.targetY = 1;
+    const startX = char.x;
+    for (let i = 0; i < 20; i++) world._tick(0.1);
+    assert.ok(char.x < 2, "movement must stop before the blocked GAT cell");
+    assert.ok(char.x > startX, "character should move along walkable cells before the wall");
+  } finally {
+    world.close();
+  }
+});
+
+test("NPC services and warp portals require proximity and matching NPC service", () => {
+  const world = new GameWorldServer({
+    authenticateToken: async () => null,
+    supabaseRequest: null,
+    findRathenaAccount: null,
+    getProfile: null,
+    isProduction: false
+  });
+  const sent = [];
+  const ws = { readyState: 1, send: raw => sent.push(JSON.parse(raw)) };
+  try {
+    const char = {
+      id: "npc_test", name: "Visitor", job: "novice", jobLv: 1, baseLv: 1,
+      hp: 10, maxHp: 50, sp: 5, maxSp: 20,
+      stats: { str: 1, agi: 1, vit: 1, int: 1, dex: 1, luk: 1 },
+      equipment: {}, inventory: [], zeny: 1000, map: "prontera",
+      x: 156, y: 184, targetX: 156, targetY: 184, dir: 0, action: "idle"
+    };
+    const session = { ws, char, account: null, activeNpcId: null };
+
+    world._handleNpcTalk(session, { npcId: "npc_kafra_prt" });
+    assert.equal(session.activeNpcId, null, "distant NPC interaction must not open");
+    assert.equal(char.hp, 10);
+
+    const kafra = world.maps.get("prontera").npcs.find(n => n.id === "npc_kafra_prt");
+    char.x = kafra.x; char.y = kafra.y;
+    world._handleNpcTalk(session, { npcId: kafra.id });
+    assert.equal(session.activeNpcId, kafra.id);
+    world._handleNpcAction(session, { action: "buy", itemId: 501, qty: 1 });
+    assert.equal(char.zeny, 1000, "Kafra must not provide shop services");
+
+    world._handleNpcAction(session, { action: "heal" });
+    assert.equal(char.hp, char.maxHp, "nearby Kafra healing should work");
+
+    char.x = 156; char.y = 184;
+    world._handleWarpEnter(session, { warpIndex: 0 });
+    assert.equal(char.map, "prontera", "distant portal activation must be rejected");
+
+    char.x = 156; char.y = 24;
+    world._handleWarpEnter(session, { warpIndex: 0 });
+    assert.equal(char.map, "prt_fild08", "nearby portal activation should work");
+  } finally {
+    world.close();
+  }
+});
