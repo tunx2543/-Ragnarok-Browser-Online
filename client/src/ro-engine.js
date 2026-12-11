@@ -427,6 +427,7 @@ export class RoGameEngine {
 
     // Classic RO camera state (smoothly damped)
     this.camYaw = 0; // radians (0 = looking North from South)
+    this.cameraSector = 0; // hysteresis prevents direction-frame flicker near 8-way boundaries
     this.camTargetYaw = 0;
     this.camPitch = 0.72; // ~41 deg RO angle
     this.camTargetPitch = 0.72;
@@ -1131,7 +1132,14 @@ export class RoGameEngine {
 
       // Compute 8-direction camera sector for sprite facing
       const normYaw = ((this.camYaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-      const cameraSector = Math.round(normYaw / (Math.PI / 4)) % 8;
+      const currentSectorAngle = this.cameraSector * (Math.PI / 4);
+      const sectorDelta = ((normYaw - currentSectorAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+      // Switch only after clearly crossing a sector boundary; avoids head/body
+      // direction frames flickering when the camera rests near a 22.5° boundary.
+      if (Math.abs(sectorDelta) > Math.PI / 8 + 0.045) {
+        this.cameraSector = Math.round(normYaw / (Math.PI / 4)) % 8;
+      }
+      const cameraSector = this.cameraSector;
 
       for (const actor of this.actors.values()) {
         actor.update(dt, this.camera, cameraSector);
