@@ -46,9 +46,9 @@ Do not download the multi-gigabyte archives into GitHub or the normal applicatio
 
 ### Stage A — isolated client foundation (this branch)
 - Add the migration specification and official-format Config.local.js template.
-- Add `scripts/build-robrowserlegacy.mjs`, which checks out upstream roBrowserLegacy at pinned commit `cc55f447eaca5f27c78e07778b3a02bb79801ec3`, installs its locked dependencies, builds the Online + Thread + PWA client, and copies the result to `dist/robrowser/`.
+- Add `scripts/build-robrowserlegacy.mjs`, which checks out upstream roBrowserLegacy at pinned commit `cc55f447eaca5f27c78e07778b3a02bb79801ec3`, installs the required browser-build dependencies (excluding the optional ESRGAN plugin), builds the Online + Thread + PWA client, and copies the result to `dist/robrowser/`.
 - Add an isolated static route at `/robrowser/`; the existing root launcher and Three.js client remain the fallback.
-- Build is explicit (`npm run build:robrowser`) and is not part of the production build command yet. No production traffic switch.
+- Build is explicit (`npm run build:robrowser`) and is not part of the production build command yet. GitHub Actions has passed the 56-test suite, the existing app build, and the upstream roBrowserLegacy client build. No production traffic switch.
 - Add authenticated `GET /api/robrowser/grf-check`, which lists each expected Tigris object by exact prefix and reads only bytes 0–45 to check the GRF signature/version. It does not download the archives. The response deliberately reports encryption as `not_verified`.
 
 ### Stage B — resource proof
