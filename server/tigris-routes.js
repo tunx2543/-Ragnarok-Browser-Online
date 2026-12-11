@@ -147,7 +147,7 @@ export function createTigrisRouter({
       const key = String(url.searchParams.get("key") || "");
       const start = Number(url.searchParams.get("start"));
       const end = Number(url.searchParams.get("end"));
-      if (!key.startsWith("archives/") || !/\\.(grf|gpf)$/i.test(key)) {
+      if (!key.startsWith("archives/") || !/\.(grf|gpf)$/i.test(key)) {
         json(res, 400, { error: "อนุญาตให้อ่านเฉพาะไฟล์ GRF/GPF ใน archives/" });
         return true;
       }
