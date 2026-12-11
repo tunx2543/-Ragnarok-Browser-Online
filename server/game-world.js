@@ -890,10 +890,13 @@ export class GameWorldServer {
     const mapInst = this.maps.get(char.map);
     const targetMob = mapInst?.monsters.get(msg.targetId || session.attackTargetId);
     if (skill.type === "physical" || skill.type === "magic") {
-      if (!targetMob || targetMob.deadUntil > now) {
+      if (targetMob && targetMob.deadUntil > now) {
+        return this._send(session.ws, { type: "toast", message: "เป้าหมายตายไปแล้ว" });
+      }
+      if (!targetMob && !skill.aoe) {
         return this._send(session.ws, { type: "toast", message: "เลือกมอนสเตอร์เป็นเป้าหมายก่อนใช้สกิล" });
       }
-      if (dist(char.x, char.y, targetMob.x, targetMob.y) > skill.range + 2) {
+      if (targetMob && dist(char.x, char.y, targetMob.x, targetMob.y) > skill.range + 2) {
         return this._send(session.ws, { type: "toast", message: "เป้าหมายอยู่ไกลเกินระยะสกิล" });
       }
     }
