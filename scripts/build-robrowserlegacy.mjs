@@ -22,7 +22,7 @@ await mkdir(path.dirname(work), { recursive: true });
 console.log(`Cloning roBrowserLegacy at pinned commit ${commit}`);
 await run("git", ["clone", "--filter=blob:none", repository, work], root);
 await run("git", ["checkout", "--detach", commit], work);
-await run("npm", ["ci"], work);
+await run("npm", ["install", "--no-audit", "--no-fund"], work);
 await run("npm", ["run", "build", "--", "-O", "-T", "-H", "--PWA"], work);
 
 const built = path.join(work, "dist", "Web");
