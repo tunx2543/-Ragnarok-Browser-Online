@@ -530,7 +530,7 @@ export class GameWorldServer {
       email = auth.user.email || accountId;
       if (this._isGmEmail(email)) gmLevel = 99;
       if (this.getProfile && this.findRathenaAccount) {
-        const profile = await this.getProfile(accountId).catch(() => null);
+        const profile = await this.getProfile(accountId, email).catch(() => null);
         if (profile?.rathena_account_id) {
           rathenaAccountId = Number(profile.rathena_account_id);
           // GM authorization is controlled only by the server-side GM_EMAILS allowlist.
