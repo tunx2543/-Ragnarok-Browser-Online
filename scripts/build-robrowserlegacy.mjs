@@ -28,7 +28,7 @@ await run("git", ["checkout", "--detach", commit], work);
 const upstreamPackagePath = path.join(work, "package.json");
 const upstreamPackage = JSON.parse(await readFile(upstreamPackagePath, "utf8"));
 delete upstreamPackage.optionalDependencies;
-await writeFile(upstreamPackagePath, JSON.stringify(upstreamPackage, null, 2) + "\\n");
+await writeFile(upstreamPackagePath, JSON.stringify(upstreamPackage, null, 2) + "\n");
 await run("npm", ["install", "--no-audit", "--no-fund"], work);
 await run("npm", ["run", "build", "--", "-O", "-T", "-H", "--PWA"], work);
 
