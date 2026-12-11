@@ -11,7 +11,6 @@ const AUDIO_TYPES = {
   ".mid": "audio/midi",
   ".midi": "audio/midi"
 };
-let manifestCache = { expiresAt: 0, value: null };
 
 async function collectBody(body, limit) {
   const chunks = [];
@@ -48,10 +47,11 @@ function safeArchiveName(name) {
 export class BgmArchive {
   constructor(storage) {
     this.storage = storage;
+    this.manifestCache = { expiresAt: 0, value: null };
   }
 
   async getManifest({ force = false } = {}) {
-    if (!force && manifestCache.value && manifestCache.expiresAt > Date.now()) return manifestCache.value;
+    if (!force && this.manifestCache.value && this.manifestCache.expiresAt > Date.now()) return this.manifestCache.value;
     if (!this.storage?.config?.configured) {
       const error = new Error("ยังไม่ได้ตั้งค่า Tigris BGM credentials");
       error.status = 503;
@@ -120,7 +120,7 @@ export class BgmArchive {
       trackCount: tracks.length,
       tracks: tracks.map(({ name, contentType, size }) => ({ name, contentType, size }))
     };
-    manifestCache = { value: { ...result, _entries: tracks }, expiresAt: Date.now() + 5 * 60 * 1000 };
+    this.manifestCache = { value: { ...result, _entries: tracks }, expiresAt: Date.now() + 5 * 60 * 1000 };
     return result;
   }
 
@@ -131,7 +131,7 @@ export class BgmArchive {
       throw error;
     }
     await this.getManifest();
-    const entry = manifestCache.value._entries.find(track => track.name === name);
+    const entry = this.manifestCache.value._entries.find(track => track.name === name);
     if (!entry) {
       const error = new Error("ไม่พบเพลงนี้ใน BGM-SYSTEM.zip");
       error.status = 404;
