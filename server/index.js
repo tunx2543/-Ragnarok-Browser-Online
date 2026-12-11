@@ -282,8 +282,6 @@ async function api(req, res, url) {
       try {
         const input = await readBody(req);
         const state = ["online", "offline", "selecting_character"].includes(input.presence_state) ? input.presence_state : "online";
-        const profile = await supabase(`/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
-        if (!profile?.[0]?.rathena_account_id) return json(res, 409, { error: "บัญชียังไม่ได้เชื่อมกับ rAthena" });
         await supabase("/rest/v1/ro_presence?on_conflict=user_id", { privileged: true, method: "POST", body: { user_id: auth.user.id, character_name: typeof input.character_name === "string" ? input.character_name.slice(0, 24) : null, map_name: typeof input.map_name === "string" ? input.map_name.slice(0, 32) : null, presence_state: state, last_seen_at: new Date().toISOString() } });
         return json(res, 200, { ok: true });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
