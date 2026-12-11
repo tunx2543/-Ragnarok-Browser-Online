@@ -139,7 +139,7 @@ export function mapMonsterRecordToSprite(record, mapper) {
 }
 
 function normalizeBgmPath(value) {
-  return String(value || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/").toLowerCase().replace(/^bgm\//, "");
+  return String(value || "").split("\\").join("/").replace(/^\/+/, "").replace(/\/+/g, "/").toLowerCase().replace(/^bgm\//, "");
 }
 
 export function parseMp3NameTable(source) {
@@ -149,8 +149,8 @@ export function parseMp3NameTable(source) {
     if (!line || line.startsWith("//") || line.startsWith(";")) continue;
     const fields = line.split("#");
     if (fields.length < 2) continue;
-    const mapFile = fields[0].trim().replace(/\\/g, "/");
-    const trackPath = fields[1].trim().replace(/\\/g, "/");
+    const mapFile = fields[0].trim().split("\\").join("/");
+    const trackPath = fields[1].trim().split("\\").join("/");
     if (!/^[^/]+\.rsw$/i.test(mapFile) || !trackPath || /[\u0000-\u001f]/.test(trackPath)) continue;
     const mapName = mapFile.replace(/\.rsw$/i, "").toLowerCase();
     const normalizedTrack = normalizeBgmPath(trackPath);
