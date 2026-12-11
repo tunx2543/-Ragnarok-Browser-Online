@@ -49,8 +49,10 @@ Do not download the multi-gigabyte archives into GitHub or the normal applicatio
 - Add `scripts/build-robrowserlegacy.mjs`, which checks out upstream roBrowserLegacy at pinned commit `cc55f447eaca5f27c78e07778b3a02bb79801ec3`, installs its locked dependencies, builds the Online + Thread + PWA client, and copies the result to `dist/robrowser/`.
 - Add an isolated static route at `/robrowser/`; the existing root launcher and Three.js client remain the fallback.
 - Build is explicit (`npm run build:robrowser`) and is not part of the production build command yet. No production traffic switch.
+- Add authenticated `GET /api/robrowser/grf-check`, which lists each expected Tigris object by exact prefix and reads only bytes 0–45 to check the GRF signature/version. It does not download the archives. The response deliberately reports encryption as `not_verified`.
 
 ### Stage B — resource proof
+- Call `/api/robrowser/grf-check` with a valid Supabase access token to verify that both exact Tigris objects are present, range-readable, and have a GRF 0x200/0x300 header. This is only a 46-byte header check, not a full archive validation or proof that DES encryption is absent.
 - Provide the upstream RemoteClient-JS with the actual GRF archives and DATA.INI through a private volume or verified S3-compatible integration. Do not expose Tigris credentials to the browser.
 - Load actual Prontera map files, textures, sprites, ACT animations, and BGM from the user's archives.
 - Record missing-resource requests and compare the rendered result against a known-good desktop client.
@@ -77,6 +79,7 @@ The example in `client/robrowserlegacy/Config.local.js.example` is a template on
 ## Acceptance checklist
 
 - [ ] roBrowserLegacy client builds successfully and is served over HTTPS.
+- [ ] `/api/robrowser/grf-check` reports both GRFs found, readable, and header-compatible (encryption still needs full validation).
 - [ ] Remote Client can read the actual private Tigris GRFs without public exposure.
 - [ ] Prontera and prt_fild08 render with original textures and geometry.
 - [ ] Player and Poring sprites use matching SPR/ACT files and correct 8-way directions.
