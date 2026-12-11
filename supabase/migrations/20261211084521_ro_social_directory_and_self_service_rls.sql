@@ -21,9 +21,11 @@ create policy "ro_player_directory_insert_own"
   on public.ro_player_directory for insert to authenticated
   with check ((select auth.uid()) = user_id);
 
+revoke insert, update, delete on public.ro_player_directory from authenticated;
 grant select on public.ro_player_directory to authenticated;
 grant insert (user_id, display_name) on public.ro_player_directory to authenticated;
 
+revoke insert, update, delete on public.ro_player_profiles from authenticated;
 grant insert (user_id, display_name) on public.ro_player_profiles to authenticated;
 
 create policy "ro_profiles_insert_own"
