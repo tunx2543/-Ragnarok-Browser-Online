@@ -160,6 +160,14 @@ export class RoWebSocketClient {
     return this.send("party:invite", { targetName });
   }
 
+  acceptPartyInvite() {
+    return this.send("party:accept", {});
+  }
+
+  declinePartyInvite() {
+    return this.send("party:decline", {});
+  }
+
   leaveParty() {
     return this.send("party:leave", {});
   }
