@@ -2,6 +2,7 @@ import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
   CreateMultipartUploadCommand,
+  GetObjectCommand,
   HeadObjectCommand,
   ListMultipartUploadsCommand,
   ListObjectsV2Command,
@@ -381,12 +382,39 @@ export class TigrisMultipartService {
     return { bucket: this.config.bucket, uploads };
   }
 
-  async listObjects({ prefix = "" } = {}) {
+  async getObjectRange({ key, start, end }) {
+    const client = this._requireClient();
+    const safeKey = sanitizeObjectKey(key);
+    const from = Number(start);
+    const to = Number(end);
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from) {
+      throw new Error("ตำแหน่ง Byte Range ไม่ถูกต้อง");
+    }
+    if (to - from + 1 > 64 * 1024 * 1024) {
+      const err = new Error("คำขอ Byte Range ใหญ่เกิน 64 MiB");
+      err.status = 413;
+      throw err;
+    }
+    const out = await client.send(new GetObjectCommand({
+      Bucket: this.config.bucket,
+      Key: safeKey,
+      Range: `bytes=${from}-${to}`
+    }));
+    return {
+      body: out.Body,
+      contentLength: Number(out.ContentLength || 0),
+      contentRange: out.ContentRange || null,
+      etag: out.ETag || null
+    };
+  }
+
+  async listObjects({ prefix = "", continuationToken = null } = {}) {
     const client = this._requireClient();
     const out = await client.send(
       new ListObjectsV2Command({
         Bucket: this.config.bucket,
         Prefix: prefix || undefined,
+        ContinuationToken: continuationToken || undefined,
         MaxKeys: 200
       })
     );
@@ -396,7 +424,11 @@ export class TigrisMultipartService {
       lastModified: obj.LastModified ? new Date(obj.LastModified).toISOString() : null,
       etag: obj.ETag || null
     }));
-    return { bucket: this.config.bucket, objects };
+    return {
+      bucket: this.config.bucket,
+      objects,
+      nextToken: out?.IsTruncated ? out.NextContinuationToken || null : null
+    };
   }
 
   async ensureBucketCors(allowedOrigins = []) {
