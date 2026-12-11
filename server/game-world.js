@@ -1600,17 +1600,40 @@ export class GameWorldServer {
       if (d > 0.25) {
         const moveSpeed = 6.5; // GAT cells / sec
         const step = Math.min(d, moveSpeed * dt);
-        char.x += (dx / d) * step;
-        char.y += (dy / d) * step;
-        char.dir = computeDir(dx, dy);
-        char.action = "walk";
-        this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+        const startX = char.x, startY = char.y;
+        const nav = mapInst.navigation;
+        const subSteps = nav ? Math.max(1, Math.ceil(step / 0.2)) : 1;
+        let movedX = startX, movedY = startY;
+        for (let i = 1; i <= subSteps; i++) {
+          const t = i / subSteps;
+          const nextX = startX + (dx / d) * step * t;
+          const nextY = startY + (dy / d) * step * t;
+          if (nav && !this._isWalkableMapCell(mapInst, nextX, nextY)) break;
+          movedX = nextX;
+          movedY = nextY;
+        }
+        const moved = Math.hypot(movedX - startX, movedY - startY);
+        char.x = movedX;
+        char.y = movedY;
+        if (moved > 0.001) {
+          // Derive facing from actual accepted movement, not a blocked target.
+          char.dir = computeDir(movedX - startX, movedY - startY);
+          char.action = "walk";
+          this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
 
-        // Check warp portals
-        for (const warp of mapInst.warps) {
-          if (dist(char.x, char.y, warp.x, warp.y) <= warp.radius) {
-            this._enterMap(session, warp.toMap, warp.toX, warp.toY);
-            break;
+          // Check warp portals
+          for (const warp of mapInst.warps) {
+            if (dist(char.x, char.y, warp.x, warp.y) <= warp.radius) {
+              this._enterMap(session, warp.toMap, warp.toX, warp.toY);
+              break;
+            }
+          }
+        } else {
+          char.targetX = char.x;
+          char.targetY = char.y;
+          if (char.action === "walk") {
+            char.action = "idle";
+            this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
           }
         }
       } else if (char.action === "walk") {
