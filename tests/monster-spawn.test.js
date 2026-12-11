@@ -37,7 +37,7 @@ test("town maps and unknown maps never receive automatic or GM-requested monster
     const field = world.maps.get("prt_fild08");
     assert.equal(field.monsters.size, 0, "Field monsters must wait until the GAT grid is registered");
     field.navigation = makeGrid(400, 400, [[150, 150]]);
-    assert.equal(world._spawnMonster(field, "poring", [80, 320, 60, 340]), null,
+    assert.equal(world._spawnMonster(field, "poring", [200, 220, 200, 220]), null,
       "Monster spawn must reject a blocked tile outside the walkable GAT cells");
 
     const mob = world._spawnMonster(field, "poring", [140, 160, 140, 160]);
