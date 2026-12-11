@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { resolveActSpriteIndex } from "./ro-sprite-assets.js";
+import { isGatTileWalkable } from "./ro-map-assets.js";
 
 const RO_CELL_SIZE = 5.0; // 1 GAT cell = 5.0 world units; 1 GND cube = 2x2 GAT cells = 10.0 units
 const SPRITE_WORLD_SCALE = 0.145; // 1 RO sprite pixel -> Three.js world units
@@ -18,9 +19,7 @@ function encodeGatWalkability(gat) {
   const packed = new Uint8Array(Math.ceil(cells / 8));
   for (let i = 0; i < cells; i++) {
     const raw = gat.tiles[i];
-    const water = gat.version === "1.3" && Boolean(raw & 0x80);
-    const type = gat.version === "1.3" ? (raw & ~0x80) : raw;
-    if (!water && (type === 0 || type === 3)) packed[i >> 3] |= 1 << (i & 7);
+    if (isGatTileWalkable(raw, gat.version)) packed[i >> 3] |= 1 << (i & 7);
   }
   let binary = "";
   const chunkSize = 0x8000;
@@ -619,9 +618,7 @@ export class RoGameEngine {
     const { gat } = this.mapBundle;
     if (cx < 0 || cy < 0 || cx >= gat.width || cy >= gat.height) return false;
     const raw = gat.tiles[cy * gat.width + cx];
-    const water = gat.version === "1.3" && Boolean(raw & 0x80);
-    const type = gat.version === "1.3" ? (raw & ~0x80) : raw;
-    return !water && (type === 0 || type === 3);
+    return isGatTileWalkable(raw, gat.version);
   }
 
   async loadMap(mapName, onProgress) {
