@@ -105,7 +105,7 @@ export class GameWorldServer {
     return Boolean(nav.walkable[index >> 3] & (1 << (index & 7)));
   }
 
-  _pickWalkableSpawn(mapInstance, area = [110, 190, 110, 190], near = null) {
+  _pickWalkableSpawn(mapInstance, area = null, near = null) {
     const nav = mapInstance?.navigation;
     if (!nav) return null;
     const [rawX0, rawX1, rawY0, rawY1] = area || [0, nav.width - 1, 0, nav.height - 1];
@@ -146,7 +146,7 @@ export class GameWorldServer {
     for (const rule of Array.isArray(mapInstance.config?.spawns) ? mapInstance.config.spawns : []) {
       const count = clamp(Math.floor(Number(rule.count) || 0), 0, 500);
       for (let i = 0; i < count; i++) {
-        if (this._spawnMonster(mapInstance, rule.mob, rule.area)) spawned++;
+        if (this._spawnMonster(mapInstance, rule.mob, rule.area, null, rule.respawnMs)) spawned++;
       }
     }
     return spawned;
@@ -193,7 +193,7 @@ export class GameWorldServer {
     });
   }
 
-  _spawnMonster(mapInstance, mobKey, area = [110, 190, 110, 190], exactPos = null) {
+  _spawnMonster(mapInstance, mobKey, area = null, exactPos = null, respawnMs = 7000) {
     // Towns are safe zones; mobs also require a real GAT walkability grid.
     if (!mapInstance || mapInstance.config?.town === true || !mapInstance.navigation) return null;
     const tpl = RO_MONSTERS[mobKey];
@@ -227,6 +227,7 @@ export class GameWorldServer {
       spawnX,
       spawnY,
       area,
+      respawnMs: clamp(Number(respawnMs) || 7000, 1000, 3_600_000),
       targetX: spawnX,
       targetY: spawnY,
       dir: Math.floor(Math.random() * 8),
@@ -947,7 +948,7 @@ export class GameWorldServer {
     });
 
     if (mob.hp <= 0) {
-      mob.deadUntil = Date.now() + 7000;
+      mob.deadUntil = Date.now() + (mob.respawnMs || 7000);
       mob.targetCharId = null;
       mob.action = "dead";
       if (session.attackTargetId === mob.id) session.attackTargetId = null;
@@ -1409,7 +1410,7 @@ export class GameWorldServer {
       const mapInst = this.maps.get(char.map);
       for (const mob of mapInst.monsters.values()) {
         if (mob.deadUntil <= Date.now()) {
-          mob.deadUntil = Date.now() + 7000;
+          mob.deadUntil = Date.now() + (mob.respawnMs || 7000);
           this._broadcastToMap(char.map, { type: "entity:remove", id: mob.id });
         }
       }
