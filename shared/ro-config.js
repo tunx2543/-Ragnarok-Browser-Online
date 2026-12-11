@@ -181,10 +181,11 @@ export const RO_ITEMS = {
 };
 
 export const RO_MONSTERS = {
-  poring: { id: 1002, name: "Poring", sprite: "poring", lv: 1, maxHp: 55, atk: [7, 10], def: 2, mdef: 5, baseExp: 18, jobExp: 12, speed: 2.2, range: 2, aggressive: false, drops: [{ itemId: 909, rate: 0.7 }, { itemId: 512, rate: 0.35 }, { itemId: 501, rate: 0.15 }, { itemId: 713, rate: 0.25 }] },
+  poring: { id: 1002, name: "Poring", sprite: "poring", lv: 1, maxHp: 50, atk: [7, 10], def: 0, mdef: 5, baseExp: 2, jobExp: 1, speed: 2.5, range: 1, aggressive: false, drops: [{ itemId: 909, rate: 0.7 }, { itemId: 512, rate: 0.35 }, { itemId: 501, rate: 0.15 }, { itemId: 713, rate: 0.25 }] },
   fabre: { id: 1007, name: "Fabre", sprite: "fabre", lv: 2, maxHp: 72, atk: [9, 13], def: 3, mdef: 0, baseExp: 24, jobExp: 16, speed: 2.4, range: 2, aggressive: false, drops: [{ itemId: 705, rate: 0.5 }, { itemId: 501, rate: 0.2 }] },
-  lunatic: { id: 1063, name: "Lunatic", sprite: "lunatic", lv: 3, maxHp: 88, atk: [11, 15], def: 3, mdef: 8, baseExp: 32, jobExp: 22, speed: 2.9, range: 2, aggressive: false, drops: [{ itemId: 705, rate: 0.6 }, { itemId: 512, rate: 0.4 }, { itemId: 501, rate: 0.25 }] },
-  drops: { id: 1113, name: "Drops", sprite: "drops", lv: 4, maxHp: 115, atk: [14, 19], def: 4, mdef: 10, baseExp: 45, jobExp: 30, speed: 2.3, range: 2, aggressive: false, drops: [{ itemId: 909, rate: 0.6 }, { itemId: 502, rate: 0.25 }, { itemId: 713, rate: 0.3 }] },
+  pupa: { id: 1008, name: "Pupa", sprite: "pupa", lv: 2, maxHp: 427, atk: [1, 2], def: 0, mdef: 20, baseExp: 2, jobExp: 4, speed: 1.0, range: 1, aggressive: false, drops: [{ itemId: 915, rate: 0.55 }, { itemId: 938, rate: 0.06 }, { itemId: 1003, rate: 0.02 }] },
+  lunatic: { id: 1063, name: "Lunatic", sprite: "lunatic", lv: 3, maxHp: 60, atk: [9, 12], def: 0, mdef: 20, baseExp: 6, jobExp: 2, speed: 3.5, range: 1, aggressive: false, drops: [{ itemId: 705, rate: 0.6 }, { itemId: 512, rate: 0.4 }, { itemId: 501, rate: 0.25 }] },
+  drops: { id: 1113, name: "Drops", sprite: "drops", lv: 3, maxHp: 55, atk: [10, 13], def: 0, mdef: 0, baseExp: 4, jobExp: 3, speed: 2.5, range: 1, aggressive: false, drops: [{ itemId: 909, rate: 0.75 }, { itemId: 502, rate: 0.25 }, { itemId: 713, rate: 0.3 }] },
   willow: { id: 1010, name: "Willow", sprite: "willow", lv: 6, maxHp: 175, atk: [20, 28], def: 6, mdef: 10, baseExp: 78, jobExp: 52, speed: 2.0, range: 2, aggressive: false, drops: [{ itemId: 502, rate: 0.3 }, { itemId: 1601, rate: 0.08 }] },
   rocker: { id: 1052, name: "Rocker", sprite: "rocker", lv: 9, maxHp: 260, atk: [26, 36], def: 8, mdef: 10, baseExp: 120, jobExp: 80, speed: 2.8, range: 2, aggressive: false, drops: [{ itemId: 502, rate: 0.35 }, { itemId: 1101, rate: 0.08 }] },
   poporing: { id: 1031, name: "Poporing", sprite: "poporing", lv: 14, maxHp: 460, atk: [40, 56], def: 10, mdef: 18, baseExp: 240, jobExp: 155, speed: 2.5, range: 2, aggressive: true, drops: [{ itemId: 938, rate: 0.55 }, { itemId: 503, rate: 0.28 }, { itemId: 505, rate: 0.12 }] },
@@ -224,13 +225,13 @@ export const RO_MAPS = {
     npcs: [
       { id: "npc_heal_fild08", name: "Field Medic", sprite: "4_f_novice", x: 174, y: 356, dir: 0, kind: "kafra" }
     ],
+    // Pre-Renewal map population from rAthena npc/pre-re/mobs/fields/prontera.txt.
+    // Coordinates 0,0,0,0 in rAthena mean random placement across the map.
     spawns: [
-      { mob: "poring", count: 16, area: [80, 320, 60, 340] },
-      { mob: "lunatic", count: 10, area: [100, 300, 80, 310] },
-      { mob: "fabre", count: 10, area: [120, 330, 100, 320] },
-      { mob: "drops", count: 6, area: [160, 340, 80, 260] },
-      { mob: "willow", count: 5, area: [190, 340, 100, 250] },
-      { mob: "poporing", count: 3, area: [210, 320, 110, 220] }
+      { mob: "lunatic", count: 40, area: null, respawnMs: 5000 },
+      { mob: "pupa", count: 20, area: null, respawnMs: 5000 },
+      { mob: "poring", count: 70, area: null, respawnMs: 5000 },
+      { mob: "drops", count: 10, area: null, respawnMs: 5000 }
     ]
   },
   izlude: {
@@ -261,10 +262,7 @@ export const RO_MAPS = {
       { id: "npc_job_gef", name: "Job Master", sprite: "2_m_swordmaster", x: 125, y: 110, dir: 0, kind: "job_master" },
       { id: "npc_warp_gef", name: "Warp Guide", sprite: "4_f_01", x: 114, y: 108, dir: 0, kind: "warp" }
     ],
-    spawns: [
-      { mob: "rocker", count: 4, area: [60, 170, 50, 150] },
-      { mob: "skeleton", count: 3, area: [70, 160, 140, 190] }
-    ]
+    spawns: []
   },
   payon: {
     name: "Payon",
@@ -278,9 +276,7 @@ export const RO_MAPS = {
       { id: "npc_kafra_pay", name: "Kafra Employee", sprite: "4_f_kafra1", x: 175, y: 104, dir: 0, kind: "kafra" },
       { id: "npc_warp_pay", name: "Warp Guide", sprite: "4_f_01", x: 160, y: 156, dir: 0, kind: "warp" }
     ],
-    spawns: [
-      { mob: "willow", count: 6, area: [80, 220, 80, 220] }
-    ]
+    spawns: []
   },
   morocc: {
     name: "Morocc",
@@ -294,9 +290,7 @@ export const RO_MAPS = {
       { id: "npc_kafra_moc", name: "Kafra Employee", sprite: "4_f_kafra1", x: 156, y: 97, dir: 0, kind: "kafra" },
       { id: "npc_warp_moc", name: "Warp Guide", sprite: "4_f_01", x: 162, y: 102, dir: 0, kind: "warp" }
     ],
-    spawns: [
-      { mob: "pecopeco", count: 4, area: [80, 230, 120, 230] }
-    ]
+    spawns: []
   }
 };
 

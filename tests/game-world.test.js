@@ -5,6 +5,11 @@ import WebSocket from "ws";
 import { GameWorldServer } from "../server/game-world.js";
 import { RO_MODES } from "../shared/ro-config.js";
 
+function fullWalkability(width, height) {
+  const bytes = Buffer.alloc(Math.ceil(width * height / 8), 0xff);
+  return bytes.toString("base64");
+}
+
 function nextMsg(ws, predicate, timeoutMs = 4000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -100,7 +105,7 @@ test("GameWorldServer assigns gmLevel 0 to regular local players, enforces produ
     playerWs.send(JSON.stringify({ type: "char:save" }));
     const saveMsg = await saveP;
     assert.equal(saveMsg.savedToRathena, false);
-    assert.match(saveMsg.message, /rAthena/);
+    assert.match(saveMsg.message, /บันทึกไม่ได้/);
   } finally {
     playerWs.close();
     world.close();
@@ -144,7 +149,7 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
       if (token === "non_gm_token") return { user: { id: "u_player", email: "player@test.local" }, token };
       return null;
     },
-    supabaseRequest: null,
+    supabaseRequest: async () => [],
     getProfile: async id => (
       id === "u_gm" ? { rathena_account_id: 2000001 } :
       id === "u_player" ? { rathena_account_id: 2000002 } : null
@@ -183,11 +188,22 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
     gmWs.send(JSON.stringify({ type: "char:select", charId }));
     await enterP;
 
-    // GM warps to prt_fild08 and engages spawned monster
+    // GM warps to prt_fild08. The server waits for the actual map GAT grid
+    // before spawning any monsters, then chooses only walkable cells.
     const fieldEnterP = nextMsg(gmWs, m => m.type === "map:enter" && m.map === "prt_fild08");
-    const fieldStateP = nextMsg(gmWs, m => m.type === "map:state" && m.map === "prt_fild08");
     gmWs.send(JSON.stringify({ type: "chat:send", text: "@warp prt_fild08" }));
     await fieldEnterP;
+    const fieldStateP = nextMsg(gmWs, m => m.type === "map:state" && m.map === "prt_fild08" && m.entities.some(e => e.kind === "monster"));
+    const navReadyP = nextMsg(gmWs, m => m.type === "map:navigation:ready" && m.map === "prt_fild08");
+    gmWs.send(JSON.stringify({
+      type: "map:navigation",
+      map: "prt_fild08",
+      width: 400,
+      height: 400,
+      walkable: fullWalkability(400, 400)
+    }));
+    const navReady = await navReadyP;
+    assert.ok(navReady.spawned > 0, "Configured field spawns should be placed after GAT is registered");
     const fState = await fieldStateP;
     const mob = fState.entities.find(e => e.kind === "monster");
     assert.ok(mob, "Expected monsters spawned in prt_fild08");

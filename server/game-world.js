@@ -74,11 +74,8 @@ export class GameWorldServer {
       defaultSpawn: { x: 150, y: 150 },
       warps: [{ x: 150, y: 140, radius: 5, toMap: "prontera", toX: 156, toY: 184, label: "กลับ → Prontera" }],
       npcs: [{ id: `npc_kafra_${key}`, name: "Kafra Employee", sprite: "4_f_kafra1", x: 154, y: 154, dir: 0, kind: "kafra" }],
-      spawns: [
-        { mob: "poring", count: 8, area: [100, 200, 100, 200] },
-        { mob: "lunatic", count: 5, area: [100, 200, 100, 200] },
-        { mob: "poporing", count: 3, area: [110, 190, 110, 190] }
-      ]
+      // Unknown maps must never receive generic monsters automatically.
+      spawns: []
     };
 
     const instance = {
@@ -87,25 +84,131 @@ export class GameWorldServer {
       npcs: cfg.npcs.map(n => ({ ...n, kind: "npc", npcType: n.kind })),
       warps: cfg.warps.map(w => ({ ...w })),
       monsters: new Map(),
-      drops: new Map()
+      drops: new Map(),
+      navigation: null,
+      spawnsInitialized: false
     };
 
-    for (const sp of cfg.spawns || []) {
-      for (let i = 0; i < sp.count; i++) {
-        this._spawnMonster(instance, sp.mob, sp.area);
-      }
-    }
+    // Spawn only after the client has loaded this map's real GAT walkability grid.
+    // This prevents mobs from appearing at random coordinates before terrain is known.
 
     this.maps.set(key, instance);
     return instance;
   }
 
-  _spawnMonster(mapInstance, mobKey, area = [110, 190, 110, 190], exactPos = null) {
+  _isWalkableMapCell(mapInstance, x, y) {
+    const nav = mapInstance?.navigation;
+    if (!nav || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+    const cx = Math.floor(x), cy = Math.floor(y);
+    if (cx < 0 || cy < 0 || cx >= nav.width || cy >= nav.height) return false;
+    const index = cy * nav.width + cx;
+    return Boolean(nav.walkable[index >> 3] & (1 << (index & 7)));
+  }
+
+  _pickWalkableSpawn(mapInstance, area = null, near = null, ignoreMobId = null) {
+    const nav = mapInstance?.navigation;
+    if (!nav) return null;
+    const [rawX0, rawX1, rawY0, rawY1] = area || [0, nav.width - 1, 0, nav.height - 1];
+    let x0 = clamp(Math.floor(Math.min(rawX0, rawX1)), 0, nav.width - 1);
+    let x1 = clamp(Math.ceil(Math.max(rawX0, rawX1)), 0, nav.width - 1);
+    let y0 = clamp(Math.floor(Math.min(rawY0, rawY1)), 0, nav.height - 1);
+    let y1 = clamp(Math.ceil(Math.max(rawY0, rawY1)), 0, nav.height - 1);
+    if (x1 < x0 || y1 < y0) return null;
+
+    const isAvailable = (x, y) => this._isWalkableMapCell(mapInstance, x, y) &&
+      ![...mapInstance.monsters.values()].some(m => m.id !== ignoreMobId && m.deadUntil <= Date.now() && dist(m.x, m.y, x, y) < 2);
+    for (let attempt = 0; attempt < 500; attempt++) {
+      const x = near
+        ? clamp(Math.floor(near.x + (Math.random() * 2 - 1) * 10), x0, x1)
+        : Math.floor(x0 + Math.random() * (x1 - x0 + 1));
+      const y = near
+        ? clamp(Math.floor(near.y + (Math.random() * 2 - 1) * 10), y0, y1)
+        : Math.floor(y0 + Math.random() * (y1 - y0 + 1));
+      if (isAvailable(x, y)) return { x, y };
+    }
+    // Sparse walkable regions should still work deterministically after random sampling.
+    const scanX0 = near ? Math.max(x0, Math.floor(near.x) - 10) : x0;
+    const scanX1 = near ? Math.min(x1, Math.floor(near.x) + 10) : x1;
+    const scanY0 = near ? Math.max(y0, Math.floor(near.y) - 10) : y0;
+    const scanY1 = near ? Math.min(y1, Math.floor(near.y) + 10) : y1;
+    const startX = near ? clamp(Math.floor(near.x), scanX0, scanX1) : x0;
+    const startY = near ? clamp(Math.floor(near.y), scanY0, scanY1) : y0;
+    for (let offsetY = 0; offsetY <= scanY1 - scanY0; offsetY++) {
+      const y = scanY0 + ((startY - scanY0 + offsetY) % (scanY1 - scanY0 + 1));
+      for (let offsetX = 0; offsetX <= scanX1 - scanX0; offsetX++) {
+        const x = scanX0 + ((startX - scanX0 + offsetX) % (scanX1 - scanX0 + 1));
+        if (isAvailable(x, y)) return { x, y };
+      }
+    }
+    return null;
+  }
+
+  _initializeMapSpawns(mapInstance) {
+    if (!mapInstance || mapInstance.config?.town === true || !mapInstance.navigation || mapInstance.spawnsInitialized) return 0;
+    mapInstance.spawnsInitialized = true;
+    let spawned = 0;
+    for (const rule of Array.isArray(mapInstance.config?.spawns) ? mapInstance.config.spawns : []) {
+      const count = clamp(Math.floor(Number(rule.count) || 0), 0, 500);
+      for (let i = 0; i < count; i++) {
+        if (this._spawnMonster(mapInstance, rule.mob, rule.area, null, rule.respawnMs)) spawned++;
+      }
+    }
+    return spawned;
+  }
+
+  _handleMapNavigation(session, msg) {
+    const char = session.char;
+    const mapName = String(msg.map || "").toLowerCase();
+    if (!char || mapName !== char.map) {
+      return this._send(session.ws, { type: "map:navigation:error", message: "ข้อมูลเส้นทางไม่ตรงกับแผนที่ปัจจุบัน" });
+    }
+    const width = Number(msg.width), height = Number(msg.height);
+    const cells = width * height;
+    const encoded = typeof msg.walkable === "string" ? msg.walkable : "";
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
+        width > 2048 || height > 2048 || !Number.isSafeInteger(cells) || cells > 4_194_304 ||
+        encoded.length > 750_000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+      return this._send(session.ws, { type: "map:navigation:error", message: "ข้อมูล GAT มีขนาดหรือรูปแบบไม่ถูกต้อง" });
+    }
+    const walkable = Buffer.from(encoded, "base64");
+    if (walkable.length !== Math.ceil(cells / 8)) {
+      return this._send(session.ws, { type: "map:navigation:error", message: "ขนาดข้อมูล GAT ไม่ตรงกับมิติแผนที่" });
+    }
+
+    const mapInst = this._ensureMap(mapName);
+    if (!mapInst.navigation) {
+      mapInst.navigation = { width, height, walkable };
+      const spawned = this._initializeMapSpawns(mapInst);
+      for (const [, other] of this.clients) {
+        if (other.char?.map === mapName) this._sendMapSnapshot(other);
+      }
+      return this._send(session.ws, { type: "map:navigation:ready", map: mapName, width, height, spawned });
+    }
+
+    if (mapInst.navigation.width !== width || mapInst.navigation.height !== height) {
+      return this._send(session.ws, { type: "map:navigation:error", message: "แผนที่นี้ลงทะเบียนข้อมูล GAT ไปแล้วด้วยขนาดอื่น" });
+    }
+    return this._send(session.ws, {
+      type: "map:navigation:ready",
+      map: mapName,
+      width,
+      height,
+      spawned: mapInst.monsters.size
+    });
+  }
+
+  _spawnMonster(mapInstance, mobKey, area = null, exactPos = null, respawnMs = 7000) {
+    // Towns are safe zones; mobs also require a real GAT walkability grid.
+    if (!mapInstance || mapInstance.config?.town === true || !mapInstance.navigation) return null;
     const tpl = RO_MONSTERS[mobKey];
     if (!tpl) return null;
-    const [x0, x1, y0, y1] = area;
-    const spawnX = exactPos ? exactPos.x : Math.floor(x0 + Math.random() * Math.max(1, x1 - x0));
-    const spawnY = exactPos ? exactPos.y : Math.floor(y0 + Math.random() * Math.max(1, y1 - y0));
+    const spawnArea = area || [0, mapInstance.navigation.width - 1, 0, mapInstance.navigation.height - 1];
+    const position = exactPos
+      ? (this._isWalkableMapCell(mapInstance, exactPos.x, exactPos.y) ? exactPos : null)
+      : this._pickWalkableSpawn(mapInstance, spawnArea);
+    if (!position) return null;
+    const spawnX = Math.floor(position.x);
+    const spawnY = Math.floor(position.y);
     const mob = {
       id: this._uid("mob"),
       kind: "monster",
@@ -128,7 +231,8 @@ export class GameWorldServer {
       y: spawnY,
       spawnX,
       spawnY,
-      area,
+      area: spawnArea,
+      respawnMs: clamp(Number(respawnMs) || 7000, 1000, 3_600_000),
       targetX: spawnX,
       targetY: spawnY,
       dir: Math.floor(Math.random() * 8),
@@ -276,6 +380,8 @@ export class GameWorldServer {
         return this._handleCharSelect(session, msg);
       case "char:save":
         return this._handleCharSave(session);
+      case "map:navigation":
+        return this._handleMapNavigation(session, msg);
       case "move":
         return this._handleMove(session, msg);
       case "turn":
@@ -365,7 +471,7 @@ export class GameWorldServer {
     try {
       const res = await this._persistCharIfLinked(session.account, session.char);
       if (!res.saved) {
-        return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, message: "ยังบันทึกไม่ได้ กรุณาเข้าสู่ระบบใหม่" });
+        return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, savedToRathena: false, message: "ยังบันทึกไม่ได้ กรุณาเข้าสู่ระบบใหม่" });
       }
       return this._send(session.ws, {
         type: "char:saved",
@@ -378,7 +484,7 @@ export class GameWorldServer {
       });
     } catch (error) {
       console.error("[save] character save failed:", error?.message || error);
-      return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, message: "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง" });
+      return this._send(session.ws, { type: "char:saved", saved: false, savedToSupabase: false, savedToRathena: false, message: "บันทึกไม่สำเร็จ กรุณาลองอีกครั้ง" });
     }
   }
 
@@ -847,7 +953,7 @@ export class GameWorldServer {
     });
 
     if (mob.hp <= 0) {
-      mob.deadUntil = Date.now() + 7000;
+      mob.deadUntil = Date.now() + (mob.respawnMs || 7000);
       mob.targetCharId = null;
       mob.action = "dead";
       if (session.attackTargetId === mob.id) session.attackTargetId = null;
@@ -1291,20 +1397,25 @@ export class GameWorldServer {
       const count = clamp(Number(args[1]) || 1, 1, 20);
       const mapInst = this.maps.get(char.map);
       if (!RO_MONSTERS[key]) return this._send(session.ws, { type: "toast", message: "มอนสเตอร์: " + Object.keys(RO_MONSTERS).join(", ") });
+      if (mapInst?.config?.town === true) return this._send(session.ws, { type: "toast", message: "ไม่สามารถเรียกมอนสเตอร์ในเขตเมืองหรือ Safe Zone ได้" });
+      if (!mapInst?.navigation) return this._send(session.ws, { type: "toast", message: "ยังไม่ได้โหลดข้อมูล GAT ของแผนที่ จึงยังเรียกมอนสเตอร์ไม่ได้" });
+      let spawned = 0;
       for (let i = 0; i < count; i++) {
-        const mob = this._spawnMonster(mapInst, key, [char.x - 10, char.x + 10, char.y - 10, char.y + 10]);
+        const mob = this._spawnMonster(mapInst, key, [char.x - 10, char.x + 10, char.y - 10, char.y + 10], null);
+        if (!mob) continue;
+        spawned++;
         this._broadcastToMap(char.map, {
           type: "entity:upsert",
           entity: { id: mob.id, kind: "monster", name: mob.name, sprite: mob.sprite, lv: mob.lv, hp: mob.hp, maxHp: mob.maxHp, x: mob.x, y: mob.y, dir: mob.dir, action: mob.action }
         });
       }
-      return this._send(session.ws, { type: "toast", message: `Spawn ${key} ×${count}` });
+      return this._send(session.ws, { type: "toast", message: spawned ? `Spawn ${key} ×${spawned}` : "ไม่พบช่องเดินได้ใกล้ตำแหน่งนี้" });
     }
     if (op === "killall") {
       const mapInst = this.maps.get(char.map);
       for (const mob of mapInst.monsters.values()) {
         if (mob.deadUntil <= Date.now()) {
-          mob.deadUntil = Date.now() + 7000;
+          mob.deadUntil = Date.now() + (mob.respawnMs || 7000);
           this._broadcastToMap(char.map, { type: "entity:remove", id: mob.id });
         }
       }
@@ -1550,9 +1661,14 @@ export class GameWorldServer {
           }
         } else if (now >= mob.nextMoveAt) {
           mob.nextMoveAt = now + 2200 + Math.random() * 4000;
-          const [x0, x1, y0, y1] = mob.area;
-          mob.targetX = clamp(mob.x + (Math.random() * 14 - 7), x0, x1);
-          mob.targetY = clamp(mob.y + (Math.random() * 14 - 7), y0, y1);
+          const next = this._pickWalkableSpawn(mapInst, mob.area, { x: mob.x, y: mob.y }, mob.id);
+          if (next) {
+            mob.targetX = next.x;
+            mob.targetY = next.y;
+          } else {
+            mob.targetX = mob.x;
+            mob.targetY = mob.y;
+          }
         }
 
         const dx = mob.targetX - mob.x;
@@ -1560,8 +1676,16 @@ export class GameWorldServer {
         const md = Math.hypot(dx, dy);
         if (md > 0.25) {
           const step = Math.min(md, mob.speed * dt);
-          mob.x += (dx / md) * step;
-          mob.y += (dy / md) * step;
+          const nextX = mob.x + (dx / md) * step;
+          const nextY = mob.y + (dy / md) * step;
+          if (this._isWalkableMapCell(mapInst, nextX, nextY)) {
+            mob.x = nextX;
+            mob.y = nextY;
+          } else {
+            mob.targetX = mob.x;
+            mob.targetY = mob.y;
+            mob.nextMoveAt = now + 600;
+          }
           mob.dir = computeDir(dx, dy);
           mob.action = "walk";
           this._broadcastToMap(mapInst.name, {

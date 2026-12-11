@@ -280,7 +280,8 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
 
   const mockSupabase = {
     auth: {
-      getUser: async () => ({ data: { user: { id: "gm-1", email: GM_EMAIL } }, error: null })
+      getUser: async () => ({ data: { user: { id: "gm-1", email: GM_EMAIL } }, error: null }),
+      getSession: async () => ({ data: { session: { access_token: "mock-gm-access-token" } }, error: null })
     },
     storage: {
       from: () => ({
@@ -327,6 +328,26 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
     }
   };
 
+  const originalFetch = globalThis.fetch;
+  let hardFail = false;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    if (hardFail && url.includes("mid_fail")) {
+      return new Response(JSON.stringify({ error: "offline" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+    const payload = url.includes("/api/storage/objects")
+      ? { objects: [], isTruncated: false }
+      : { ok: true };
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+  };
+
+  try {
   const allManifest = await fetchRoAssetManifest(mockSupabase);
   assert.equal(allManifest.length, 1180);
 
@@ -346,18 +367,7 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
   assert.ok(manifestRows.has("data/sprite/ไอคอน_ทดสอบ_포링.spr"));
 
   // Simulate hard mid-ZIP failure after 1st new file: 1st file must already be persisted in manifest, and retry resumes
-  let hardFail = true;
-  const origFrom = mockSupabase.storage.from;
-  mockSupabase.storage.from = () => ({
-    ...origFrom(),
-    upload: async (key, blob) => {
-      if (hardFail && key.includes("mid_fail")) {
-        return { error: { message: "offline" } };
-      }
-      bucketObjects.set(key, blob.size);
-      return { data: { path: key }, error: null };
-    }
-  });
+  hardFail = true;
   const zip2 = makeStoredZip([
     { name: "data/sprite/saved_before_drop.spr", data: new TextEncoder().encode("OK-1") },
     { name: "data/sprite/mid_fail.spr", data: new TextEncoder().encode("FAIL-2") }
@@ -372,4 +382,7 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
   assert.equal(resResume.count, 1);
   assert.equal(manifestRows.size, 1184);
   assert.equal(deleteAttempted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

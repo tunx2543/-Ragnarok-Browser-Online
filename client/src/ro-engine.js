@@ -12,6 +12,24 @@ const _v2 = new THREE.Vector2();
 const _quat = new THREE.Quaternion();
 const _mat4 = new THREE.Matrix4();
 
+function encodeGatWalkability(gat) {
+  const cells = gat.width * gat.height;
+  if (!Number.isSafeInteger(cells) || cells < 1 || cells > 4_194_304) return null;
+  const packed = new Uint8Array(Math.ceil(cells / 8));
+  for (let i = 0; i < cells; i++) {
+    const raw = gat.tiles[i];
+    const water = gat.version === "1.3" && Boolean(raw & 0x80);
+    const type = gat.version === "1.3" ? (raw & ~0x80) : raw;
+    if (!water && (type === 0 || type === 3)) packed[i >> 3] |= 1 << (i & 7);
+  }
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < packed.length; i += chunkSize) {
+    binary += String.fromCharCode(...packed.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 export const ACTION_BASE = {
   idle: 0,
   walk: 8,
@@ -601,8 +619,9 @@ export class RoGameEngine {
     const { gat } = this.mapBundle;
     if (cx < 0 || cy < 0 || cx >= gat.width || cy >= gat.height) return false;
     const raw = gat.tiles[cy * gat.width + cx];
+    const water = gat.version === "1.3" && Boolean(raw & 0x80);
     const type = gat.version === "1.3" ? (raw & ~0x80) : raw;
-    return type === 0 || type === 3;
+    return !water && (type === 0 || type === 3);
   }
 
   async loadMap(mapName, onProgress) {
@@ -661,7 +680,12 @@ export class RoGameEngine {
     // Stream RSW models asynchronously in small batches so player enters immediately
     this._streamRswModels(rsw, gnd).catch(() => {});
 
-    return { width: gat.width, height: gat.height, mapName: bundle.mapName };
+    return {
+      width: gat.width,
+      height: gat.height,
+      mapName: bundle.mapName,
+      walkable: encodeGatWalkability(gat)
+    };
   }
 
   async _buildGndMesh(gnd) {
