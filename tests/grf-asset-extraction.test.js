@@ -328,6 +328,19 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
     }
   };
 
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    const payload = url.includes("/api/storage/objects")
+      ? { objects: [], isTruncated: false }
+      : { ok: true };
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" }
+    });
+  };
+
+  try {
   const allManifest = await fetchRoAssetManifest(mockSupabase);
   assert.equal(allManifest.length, 1180);
 
@@ -373,4 +386,7 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
   assert.equal(resResume.count, 1);
   assert.equal(manifestRows.size, 1184);
   assert.equal(deleteAttempted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
