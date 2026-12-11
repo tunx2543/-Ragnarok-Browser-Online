@@ -79,7 +79,7 @@ export class BgmPlayer {
       this.toggle.disabled = !this.tracks.length;
       this.ready = this.tracks.length > 0;
       this.status.textContent = this.ready ? `พบเพลง ${this.tracks.length} เพลง` : "ไม่พบไฟล์เพลง";
-      this.tryMapMatch(this.currentMap);
+      if (this.currentMap) this.startForMap(this.currentMap);
     } catch (error) {
       this.status.textContent = error.message || "เชื่อมต่อคลังเพลงไม่ได้";
       this.select.replaceChildren(new Option("ไม่พบรายการเพลง", ""));
@@ -113,12 +113,19 @@ export class BgmPlayer {
   async startForMap(mapName) {
     this.currentMap = String(mapName || "");
     if (!this.mapTableLoaded && this.mapTableProvider) {
-      this.mapTableLoaded = true;
       try {
         const bytes = await this.mapTableProvider();
         if (bytes) {
           const source = typeof bytes === "string" ? bytes : new TextDecoder("euc-kr").decode(bytes);
-          this.mapBgmTable = parseMp3NameTable(source);
+          const parsed = parseMp3NameTable(source);
+          if (parsed.size) {
+            this.mapBgmTable = parsed;
+            this.mapTableLoaded = true;
+          } else {
+            this.status.textContent = "พบ mp3nametable.txt แต่ไม่มีรายการจับคู่เพลง";
+          }
+        } else {
+          this.status.textContent = "ยังไม่พบ data/mp3nametable.txt ใน GRF ที่เชื่อมต่อ · เลือกเพลงเองได้";
         }
       } catch (error) {
         this.status.textContent = "อ่าน mp3nametable.txt ไม่สำเร็จ: " + (error?.message || "unknown error");
