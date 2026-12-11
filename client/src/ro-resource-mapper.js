@@ -84,7 +84,7 @@ export class RoResourceMapper {
     return { status: complete ? "matched" : "incomplete", mapName: base, files };
   }
 
-  resolveSound(resourceName, { folders = ["data/sound/", "data/bgm/"] } = {}) {
+  resolveSound(resourceName, { folders = ["data/wav/", "data/sound/", "data/effect/", "data/bgm/"] } = {}) {
     const stem = safeStem(resourceName);
     const candidates = [];
     if (stem && stem.includes("/")) {
@@ -136,4 +136,34 @@ export function mapMonsterRecordToSprite(record, mapper) {
     monsterName: record?.Name ?? record?.name ?? null,
     sprite: mapper.resolveSprite({ resourceName: spriteName, type: "monster" })
   };
+}
+
+function normalizeBgmPath(value) {
+  return String(value || "").replace(/\\\\/g, "/").replace(/^\\/+/, "").replace(/\\/+/g, "/").toLowerCase().replace(/^bgm\\//, "");
+}
+
+export function parseMp3NameTable(source) {
+  const mappings = new Map();
+  for (const rawLine of String(source || "").split(/\\r?\\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("//") || line.startsWith(";")) continue;
+    const fields = line.split("#");
+    if (fields.length < 2) continue;
+    const mapFile = fields[0].trim().replace(/\\\\/g, "/");
+    const trackPath = fields[1].trim().replace(/\\\\/g, "/");
+    if (!/^[^/]+\\.rsw$/i.test(mapFile) || !trackPath || /[\\u0000-\\u001f]/.test(trackPath)) continue;
+    const mapName = mapFile.replace(/\\.rsw$/i, "").toLowerCase();
+    const normalizedTrack = normalizeBgmPath(trackPath);
+    if (mapName && normalizedTrack) mappings.set(mapName, normalizedTrack);
+  }
+  return mappings;
+}
+
+export function matchMapBgm(mapName, mapTable, tracks) {
+  const key = String(mapName || "").replace(/\\.(rsw|gnd|gat)$/i, "").toLowerCase();
+  const requested = mapTable instanceof Map ? mapTable.get(key) : null;
+  if (!requested) return { status: "missing-map-entry", mapName: key, track: null };
+  const matches = (tracks || []).filter(track => normalizeBgmPath(track?.name) === requested);
+  if (matches.length === 1) return { status: "matched", mapName: key, requested, track: matches[0] };
+  return { status: matches.length > 1 ? "ambiguous" : "missing-track", mapName: key, requested, track: null };
 }
