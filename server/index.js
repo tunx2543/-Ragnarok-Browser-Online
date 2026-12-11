@@ -183,7 +183,7 @@ async function api(req, res, url) {
     if (!auth) return json(res, 401, { error: "กรุณาเข้าสู่ระบบใหม่" });
     if (url.pathname === "/api/me" && req.method === "GET") {
       try {
-        const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
+        const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { token: auth.token });
         return json(res, 200, { user: { id: auth.user.id, email: auth.user.email }, profile: rows?.[0] || null, rathenaLinked: Boolean(rows?.[0]?.rathena_account_id) });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }
@@ -203,7 +203,7 @@ async function api(req, res, url) {
     }
     if (url.pathname === "/api/rathena/account" && req.method === "GET") {
       try {
-        const profiles = await supabase("/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq." + encodeURIComponent(auth.user.id) + "&limit=1", { privileged: true });
+        const profiles = await supabase("/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq." + encodeURIComponent(auth.user.id) + "&limit=1", { token: auth.token });
         const accountId = profiles?.[0]?.rathena_account_id;
         if (!accountId) return json(res, 404, { linked: false, error: "บัญชี Supabase นี้ยังไม่ได้ผูกกับ rAthena" });
         const account = await findRathenaAccount(accountId);
@@ -328,7 +328,7 @@ async function api(req, res, url) {
       try {
         const input = await readBody(req);
         const state = ["online", "offline", "selecting_character"].includes(input.presence_state) ? input.presence_state : "online";
-        await supabase("/rest/v1/ro_presence?on_conflict=user_id", { privileged: true, method: "POST", body: { user_id: auth.user.id, character_name: typeof input.character_name === "string" ? input.character_name.slice(0, 24) : null, map_name: typeof input.map_name === "string" ? input.map_name.slice(0, 32) : null, presence_state: state, last_seen_at: new Date().toISOString() } });
+        await supabase("/rest/v1/ro_presence?on_conflict=user_id", { token: auth.token, method: "POST", body: { user_id: auth.user.id, character_name: typeof input.character_name === "string" ? input.character_name.slice(0, 24) : null, map_name: typeof input.map_name === "string" ? input.map_name.slice(0, 32) : null, presence_state: state, last_seen_at: new Date().toISOString() } });
         return json(res, 200, { ok: true });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }
