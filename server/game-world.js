@@ -105,7 +105,7 @@ export class GameWorldServer {
     return Boolean(nav.walkable[index >> 3] & (1 << (index & 7)));
   }
 
-  _pickWalkableSpawn(mapInstance, area = null, near = null) {
+  _pickWalkableSpawn(mapInstance, area = null, near = null, ignoreMobId = null) {
     const nav = mapInstance?.navigation;
     if (!nav) return null;
     const [rawX0, rawX1, rawY0, rawY1] = area || [0, nav.width - 1, 0, nav.height - 1];
@@ -116,7 +116,7 @@ export class GameWorldServer {
     if (x1 < x0 || y1 < y0) return null;
 
     const isAvailable = (x, y) => this._isWalkableMapCell(mapInstance, x, y) &&
-      ![...mapInstance.monsters.values()].some(m => m.deadUntil <= Date.now() && dist(m.x, m.y, x, y) < 2);
+      ![...mapInstance.monsters.values()].some(m => m.id !== ignoreMobId && m.deadUntil <= Date.now() && dist(m.x, m.y, x, y) < 2);
     for (let attempt = 0; attempt < 500; attempt++) {
       const x = near
         ? clamp(Math.floor(near.x + (Math.random() * 2 - 1) * 10), x0, x1)
@@ -198,9 +198,10 @@ export class GameWorldServer {
     if (!mapInstance || mapInstance.config?.town === true || !mapInstance.navigation) return null;
     const tpl = RO_MONSTERS[mobKey];
     if (!tpl) return null;
+    const spawnArea = area || [0, mapInstance.navigation.width - 1, 0, mapInstance.navigation.height - 1];
     const position = exactPos
       ? (this._isWalkableMapCell(mapInstance, exactPos.x, exactPos.y) ? exactPos : null)
-      : this._pickWalkableSpawn(mapInstance, area);
+      : this._pickWalkableSpawn(mapInstance, spawnArea);
     if (!position) return null;
     const spawnX = Math.floor(position.x);
     const spawnY = Math.floor(position.y);
@@ -226,7 +227,7 @@ export class GameWorldServer {
       y: spawnY,
       spawnX,
       spawnY,
-      area,
+      area: spawnArea,
       respawnMs: clamp(Number(respawnMs) || 7000, 1000, 3_600_000),
       targetX: spawnX,
       targetY: spawnY,
@@ -1656,9 +1657,14 @@ export class GameWorldServer {
           }
         } else if (now >= mob.nextMoveAt) {
           mob.nextMoveAt = now + 2200 + Math.random() * 4000;
-          const [x0, x1, y0, y1] = mob.area;
-          mob.targetX = clamp(mob.x + (Math.random() * 14 - 7), x0, x1);
-          mob.targetY = clamp(mob.y + (Math.random() * 14 - 7), y0, y1);
+          const next = this._pickWalkableSpawn(mapInst, mob.area, { x: mob.x, y: mob.y }, mob.id);
+          if (next) {
+            mob.targetX = next.x;
+            mob.targetY = next.y;
+          } else {
+            mob.targetX = mob.x;
+            mob.targetY = mob.y;
+          }
         }
 
         const dx = mob.targetX - mob.x;
@@ -1666,8 +1672,16 @@ export class GameWorldServer {
         const md = Math.hypot(dx, dy);
         if (md > 0.25) {
           const step = Math.min(md, mob.speed * dt);
-          mob.x += (dx / md) * step;
-          mob.y += (dy / md) * step;
+          const nextX = mob.x + (dx / md) * step;
+          const nextY = mob.y + (dy / md) * step;
+          if (this._isWalkableMapCell(mapInst, nextX, nextY)) {
+            mob.x = nextX;
+            mob.y = nextY;
+          } else {
+            mob.targetX = mob.x;
+            mob.targetY = mob.y;
+            mob.nextMoveAt = now + 600;
+          }
           mob.dir = computeDir(dx, dy);
           mob.action = "walk";
           this._broadcastToMap(mapInst.name, {
