@@ -180,7 +180,24 @@ export class GameWorldServer {
       mapInst.navigation = { width, height, walkable };
       const spawned = this._initializeMapSpawns(mapInst);
       for (const [, other] of this.clients) {
-        if (other.char?.map === mapName) this._sendMapSnapshot(other);
+        if (other.char?.map !== mapName) continue;
+        const player = other.char;
+        if (!this._isWalkableMapCell(mapInst, player.x, player.y)) {
+          let safe = this._pickWalkableSpawn(mapInst, null, { x: player.x, y: player.y });
+          const fallback = mapInst.config.defaultSpawn;
+          if (!safe && this._isWalkableMapCell(mapInst, fallback.x, fallback.y)) safe = fallback;
+          if (!safe) safe = this._pickWalkableSpawn(mapInst);
+          if (safe) {
+            player.x = safe.x;
+            player.y = safe.y;
+            player.targetX = safe.x;
+            player.targetY = safe.y;
+            player.action = "idle";
+            this._send(other.ws, { type: "char:update", char: this._serializeChar(player) });
+            this._broadcastToMap(mapName, { type: "entity:upsert", entity: this._publicPlayer(player) }, player.id);
+          }
+        }
+        this._sendMapSnapshot(other);
       }
       return this._send(session.ws, { type: "map:navigation:ready", map: mapName, width, height, spawned });
     }
@@ -908,10 +925,13 @@ export class GameWorldServer {
     }
     if (!found) return null;
     const indices = [];
-    for (let at = goal; at !== start && at >= 0; at = cameFrom[at]) {
+    let at = goal;
+    while (at !== start) {
+      if (at < 0 || cameFrom[at] < 0) return null;
       indices.push(at);
+      at = cameFrom[at];
     }
-    if (indices.length === 0 || indices[indices.length - 1] !== cameFrom[goal] && cameFrom[goal] < 0) return null;
+    if (indices.length === 0) return null;
     indices.reverse();
     const path = indices.map(index => ({ x: (index % width) + 0.5, y: Math.floor(index / width) + 0.5 }));
     path[path.length - 1] = { x: targetX, y: targetY };
