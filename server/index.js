@@ -104,10 +104,23 @@ async function authenticate(req) {
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   return authenticateToken(token);
 }
-async function getProfile(userId) {
+async function getProfile(userId, email = "") {
   if (!supabaseUrl || !secretKey) return null;
-  const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(userId)}&limit=1`, { privileged: true });
-  return rows?.[0] || null;
+  const query = `/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
+  const rows = await supabase(query, { privileged: true });
+  if (rows?.[0]) return rows[0];
+
+  // Provision a stable social profile on first authenticated login.
+  const localPart = String(email || "").split("@")[0] || "Player";
+  const safeBase = localPart.normalize("NFKD").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 18) || "Player";
+  const displayName = `${safeBase}_${String(userId).replace(/-/g, "").slice(-4)}`.slice(0, 24);
+  await supabase("/rest/v1/ro_player_profiles?on_conflict=user_id", {
+    privileged: true,
+    method: "POST",
+    body: { user_id: userId, display_name: displayName }
+  });
+  const created = await supabase(query, { privileged: true });
+  return created?.[0] || null;
 }
 async function readBody(req) {
   let raw = "";
