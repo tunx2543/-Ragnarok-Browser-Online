@@ -105,7 +105,7 @@ test("GameWorldServer assigns gmLevel 0 to regular local players, enforces produ
     playerWs.send(JSON.stringify({ type: "char:save" }));
     const saveMsg = await saveP;
     assert.equal(saveMsg.savedToRathena, false);
-    assert.match(saveMsg.message, /rAthena/);
+    assert.match(saveMsg.message, /บันทึกไม่ได้/);
   } finally {
     playerWs.close();
     world.close();
