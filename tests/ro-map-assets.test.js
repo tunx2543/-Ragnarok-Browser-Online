@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { decodeBmp, decodeGat, decodeGnd, decodeRsw, decodeTga, isGatTileWalkable } from "../client/src/ro-map-assets.js";
+import { decodeBmp, decodeGat, decodeGnd, decodeRsw, decodeTga, isGatTileWalkable, sampleGatHeight } from "../client/src/ro-map-assets.js";
 
 const putText = (bytes, offset, value, length) => {
   for (let i = 0; i < Math.min(value.length, length); i++) bytes[offset + i] = value.charCodeAt(i);
@@ -248,4 +248,13 @@ test("GAT movement only accepts walkable ground and rejects cliff/water tiles", 
   assert.equal(isGatTileWalkable(3, "1.2"), false);
   assert.equal(isGatTileWalkable(0x80, "1.3"), false);
   assert.equal(isGatTileWalkable(0x81, "1.3"), false);
+});
+
+test("samples actor ground height across a sloped GAT cell", () => {
+  const gat = { width: 1, height: 1, heights: new Float32Array([0, 10, 20, 30]) };
+  assert.equal(sampleGatHeight(gat, 0, 0), 0);
+  assert.equal(sampleGatHeight(gat, 1, 0), 10);
+  assert.equal(sampleGatHeight(gat, 0, 1), 20);
+  assert.equal(sampleGatHeight(gat, 1, 1), 30);
+  assert.equal(sampleGatHeight(gat, 0.5, 0.5), 15);
 });
