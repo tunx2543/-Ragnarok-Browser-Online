@@ -104,23 +104,44 @@ async function authenticate(req) {
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   return authenticateToken(token);
 }
-async function getProfile(userId, email = "") {
-  if (!supabaseUrl || !secretKey) return null;
+async function getProfile(userId, email = "", token = "") {
+  if (!supabaseUrl || !publishableKey || !token) return null;
   const query = `/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
-  const rows = await supabase(query, { privileged: true });
-  if (rows?.[0]) return rows[0];
+  let rows = await supabase(query, { token });
+  let profile = rows?.[0] || null;
 
-  // Provision a stable social profile on first authenticated login.
-  const localPart = String(email || "").split("@")[0] || "Player";
-  const safeBase = localPart.normalize("NFKD").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 18) || "Player";
-  const displayName = `${safeBase}_${String(userId).replace(/-/g, "").slice(-4)}`.slice(0, 24);
-  await supabase("/rest/v1/ro_player_profiles?on_conflict=user_id", {
-    privileged: true,
-    method: "POST",
-    body: { user_id: userId, display_name: displayName }
-  });
-  const created = await supabase(query, { privileged: true });
-  return created?.[0] || null;
+  if (!profile) {
+    // Provision a stable profile using the player's own JWT and owner-scoped RLS.
+    const localPart = String(email || "").split("@")[0] || "Player";
+    const safeBase = localPart.normalize("NFKD").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 15) || "Player";
+    const displayName = `${safeBase}_${String(userId).replace(/-/g, "").slice(-8)}`.slice(0, 24);
+    try {
+      await supabase("/rest/v1/ro_player_profiles", {
+        token, method: "POST", body: { user_id: userId, display_name: displayName }
+      });
+    } catch {
+      // A concurrent login may have created the row; re-read before failing.
+      rows = await supabase(query, { token });
+      profile = rows?.[0] || null;
+      if (!profile) throw new Error("สร้างโปรไฟล์ผู้เล่นไม่สำเร็จ");
+    }
+    if (!profile) {
+      rows = await supabase(query, { token });
+      profile = rows?.[0] || null;
+    }
+  }
+
+  if (profile?.display_name) {
+    const directoryQuery = `/rest/v1/ro_player_directory?select=user_id&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
+    const directoryRows = await supabase(directoryQuery, { token });
+    if (!directoryRows?.length) {
+      await supabase("/rest/v1/ro_player_directory", {
+        token, method: "POST",
+        body: { user_id: userId, display_name: profile.display_name }
+      });
+    }
+  }
+  return profile;
 }
 async function readBody(req) {
   let raw = "";
