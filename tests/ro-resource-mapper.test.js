@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RoResourceMapper, mapMonsterRecordToSprite, normalizeResourcePath } from "../client/src/ro-resource-mapper.js";
+import { RoResourceMapper, mapMonsterRecordToSprite, normalizeResourcePath, parseMp3NameTable, matchMapBgm } from "../client/src/ro-resource-mapper.js";
 
 function makeVfs(paths) {
   const pathMap = new Map();
@@ -59,4 +59,23 @@ test("diagnostics count real indexed resources", () => {
   assert.deepEqual(report.maps, { discovered: 1, complete: 1, incomplete: 0 });
   assert.equal(report.counts.spr, 1);
   assert.equal(report.counts.audio, 1);
+});
+
+test("maps a world map to the exact BGM file declared by mp3nametable.txt", () => {
+  const table = parseMp3NameTable("prontera.rsw#bgm\\\\08.mp3#\\nizlude.rsw#bgm\\\\12.mp3#");
+  const tracks = [{ name: "08.mp3" }, { name: "12.mp3" }, { name: "108.mp3" }];
+  assert.equal(matchMapBgm("prontera", table, tracks).track.name, "08.mp3");
+  assert.equal(matchMapBgm("izlude", table, tracks).track.name, "12.mp3");
+});
+
+test("does not fuzzy-match BGM filenames when the exact track is missing", () => {
+  const table = parseMp3NameTable("prontera.rsw#bgm\\\\08.mp3#");
+  const result = matchMapBgm("prontera", table, [{ name: "108.mp3" }]);
+  assert.equal(result.status, "missing-track");
+});
+
+test("rejects duplicate exact BGM paths as ambiguous", () => {
+  const table = parseMp3NameTable("prontera.rsw#bgm\\\\08.mp3#");
+  const result = matchMapBgm("prontera", table, [{ name: "08.mp3" }, { name: "BGM/08.mp3" }]);
+  assert.equal(result.status, "ambiguous");
 });
