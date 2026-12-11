@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, rm, cp, writeFile } from "node:fs/promises";
+import { mkdir, rm, cp, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,7 +22,14 @@ await mkdir(path.dirname(work), { recursive: true });
 console.log(`Cloning roBrowserLegacy at pinned commit ${commit}`);
 await run("git", ["clone", "--filter=blob:none", repository, work], root);
 await run("git", ["checkout", "--detach", commit], work);
-await run("npm", ["install", "--omit=optional", "--no-audit", "--no-fund"], work);
+// The optional ESRGAN plugin is unrelated to browser-client compilation and its GitHub
+// dependency currently trips npm's Arborist resolver in clean CI installs. Remove only
+// that optional dependency from this disposable checkout; upstream source files stay pinned.
+const upstreamPackagePath = path.join(work, "package.json");
+const upstreamPackage = JSON.parse(await readFile(upstreamPackagePath, "utf8"));
+delete upstreamPackage.optionalDependencies;
+await writeFile(upstreamPackagePath, JSON.stringify(upstreamPackage, null, 2) + "\\n");
+await run("npm", ["install", "--no-audit", "--no-fund"], work);
 await run("npm", ["run", "build", "--", "-O", "-T", "-H", "--PWA"], work);
 
 const built = path.join(work, "dist", "Web");
