@@ -48,3 +48,31 @@ test("town maps and unknown maps never receive automatic or GM-requested monster
     world.close();
   }
 });
+
+
+test("prt_fild08 uses the official Pre-Renewal monster population and map-wide walkable placement", () => {
+  const world = new GameWorldServer({
+    authenticateToken: async () => null,
+    supabaseRequest: null,
+    findRathenaAccount: null,
+    getProfile: null,
+    isProduction: false
+  });
+  try {
+    const field = world.maps.get("prt_fild08");
+    const bytes = Buffer.alloc(Math.ceil(400 * 400 / 8), 0xff);
+    field.navigation = { width: 400, height: 400, walkable: bytes };
+    const spawned = world._initializeMapSpawns(field);
+    assert.equal(spawned, 140);
+    const counts = {};
+    for (const mob of field.monsters.values()) counts[mob.mobKey] = (counts[mob.mobKey] || 0) + 1;
+    assert.deepEqual(counts, { lunatic: 40, pupa: 20, poring: 70, drops: 10 });
+    for (const mob of field.monsters.values()) {
+      assert.ok(mob.x >= 0 && mob.x < 400 && mob.y >= 0 && mob.y < 400);
+      assert.ok(world._isWalkableMapCell(field, mob.x, mob.y));
+      assert.equal(mob.respawnMs, 5000);
+    }
+  } finally {
+    world.close();
+  }
+});
