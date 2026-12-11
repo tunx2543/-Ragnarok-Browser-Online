@@ -21,13 +21,16 @@ const supabaseUrl = (process.env.SUPABASE_URL || "").trim().replace(/\/$/, "");
 const publishableKey = (process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
 const secretKey = (process.env.SUPABASE_SECRET_KEY || "").trim();
 const bgmBucket = (process.env.TIGRIS_BGM_BUCKET || "ragnarok-game-asset").trim();
+// BGM uses its own bucket-scoped credentials. Never fall back to the GRF bucket key.
 const bgmTigrisConfig = getTigrisConfig({
   ...process.env,
   TIGRIS_BUCKET: bgmBucket,
-  TIGRIS_ENDPOINT: process.env.TIGRIS_BGM_ENDPOINT || process.env.TIGRIS_ENDPOINT,
-  TIGRIS_REGION: process.env.TIGRIS_BGM_REGION || process.env.TIGRIS_REGION,
-  TIGRIS_ACCESS_KEY_ID: process.env.TIGRIS_BGM_ACCESS_KEY_ID || process.env.TIGRIS_ACCESS_KEY_ID,
-  TIGRIS_SECRET_ACCESS_KEY: process.env.TIGRIS_BGM_SECRET_ACCESS_KEY || process.env.TIGRIS_SECRET_ACCESS_KEY
+  TIGRIS_ENDPOINT: process.env.TIGRIS_BGM_ENDPOINT || "https://t3.storage.dev",
+  TIGRIS_REGION: "auto",
+  TIGRIS_ACCESS_KEY_ID: process.env.TIGRIS_BGM_ACCESS_KEY_ID || "",
+  TIGRIS_SECRET_ACCESS_KEY: process.env.TIGRIS_BGM_SECRET_ACCESS_KEY || "",
+  AWS_ACCESS_KEY_ID: "",
+  AWS_SECRET_ACCESS_KEY: ""
 });
 const bgmTigris = new TigrisMultipartService({ config: bgmTigrisConfig });
 async function probeBgmStorage() {
