@@ -385,6 +385,7 @@ async function loadPersistentAssetLibrary() {
     libraryNote
   ].filter(Boolean).join(" · ");
   updateCharPreview();
+  renderCharacterList();
   if (vfs.mounted && !document.querySelector('[data-pane="inspector"]').hidden) {
     openInspectorView();
   }
