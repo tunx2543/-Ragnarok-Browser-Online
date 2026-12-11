@@ -43,11 +43,12 @@ export function inspectGrfHeader(buffer) {
  * the GRF header without downloading multi-gigabyte files or exposing storage credentials.
  */
 export async function checkTigrisGrfArchives(tigris) {
-  const listing = await tigris.listObjects();
-  const byKey = new Map((listing.objects || []).map(item => [item.key, item]));
   const results = [];
+  let bucket = tigris.config?.bucket || null;
   for (const key of REQUIRED_ARCHIVES) {
-    const object = byKey.get(key);
+    const listing = await tigris.listObjects({ prefix: key });
+    bucket = listing.bucket || bucket;
+    const object = (listing.objects || []).find(item => item.key === key);
     if (!object) {
       results.push({ key, found: false, readable: false, compatible: false, reason: "object_not_found" });
       continue;
@@ -76,7 +77,7 @@ export async function checkTigrisGrfArchives(tigris) {
     }
   }
   return {
-    bucket: listing.bucket,
+    bucket,
     checkedBytesPerArchive: 46,
     archives: results,
     allFound: results.every(item => item.found),
