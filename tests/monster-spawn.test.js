@@ -235,3 +235,35 @@ test("out-of-range offensive skills do not consume SP or Zeny", () => {
     world.close();
   }
 });
+
+
+test("inventory quantities are integral and equipping consumes only one item", () => {
+  const world = new GameWorldServer({
+    authenticateToken: async () => null,
+    supabaseRequest: null,
+    findRathenaAccount: null,
+    getProfile: null,
+    isProduction: false
+  });
+  const sent = [];
+  const ws = { readyState: 1, send: raw => sent.push(JSON.parse(raw)) };
+  try {
+    const char = {
+      id: "inventory_test", name: "Collector", job: "swordsman", baseLv: 1, jobLv: 1,
+      hp: 50, maxHp: 50, sp: 20, maxSp: 20, zeny: 0,
+      stats: { str: 1, agi: 1, vit: 1, int: 1, dex: 1, luk: 1 },
+      equipment: {}, inventory: [{ itemId: 1101, qty: 2 }]
+    };
+    assert.equal(world._giveItem(char, 501, 1.9), true);
+    assert.equal(char.inventory.find(x => x.itemId === 501).qty, 1);
+    assert.equal(world._giveItem(char, 501, 0), false);
+
+    const session = { ws, char };
+    world._handleItemEquip(session, { itemId: 1101 });
+    assert.equal(char.equipment.weapon, 1101);
+    assert.equal(char.inventory.find(x => x.itemId === 1101).qty, 1,
+      "equipping one item from a stack must preserve the remaining quantity");
+  } finally {
+    world.close();
+  }
+});
