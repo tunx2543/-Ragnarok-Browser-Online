@@ -11,7 +11,7 @@ import {
   saveRathenaCharacter
 } from "./rathena-db.js";
 import { GameWorldServer } from "./game-world.js";
-import { getTigrisConfig } from "./tigris-s3.js";
+import { getTigrisConfig, TigrisMultipartService } from "./tigris-s3.js";
 import { createTigrisRouter } from "./tigris-routes.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
@@ -20,6 +20,46 @@ const isProduction = process.env.NODE_ENV === "production";
 const supabaseUrl = (process.env.SUPABASE_URL || "").trim().replace(/\/$/, "");
 const publishableKey = (process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
 const secretKey = (process.env.SUPABASE_SECRET_KEY || "").trim();
+const bgmBucket = (process.env.TIGRIS_BGM_BUCKET || "ragnarok-game-asset").trim();
+const bgmTigrisConfig = getTigrisConfig({
+  ...process.env,
+  TIGRIS_BUCKET: bgmBucket,
+  TIGRIS_ENDPOINT: process.env.TIGRIS_BGM_ENDPOINT || process.env.TIGRIS_ENDPOINT,
+  TIGRIS_REGION: process.env.TIGRIS_BGM_REGION || process.env.TIGRIS_REGION,
+  TIGRIS_ACCESS_KEY_ID: process.env.TIGRIS_BGM_ACCESS_KEY_ID || process.env.TIGRIS_ACCESS_KEY_ID,
+  TIGRIS_SECRET_ACCESS_KEY: process.env.TIGRIS_BGM_SECRET_ACCESS_KEY || process.env.TIGRIS_SECRET_ACCESS_KEY
+});
+const bgmTigris = new TigrisMultipartService({ config: bgmTigrisConfig });
+async function probeBgmStorage() {
+  if (!bgmTigris.config.configured) {
+    return {
+      status: "not_configured",
+      bucket: bgmBucket,
+      error: bgmTigris.config.validationError || "Tigris credentials are not configured"
+    };
+  }
+  try {
+    const result = await bgmTigris.getObjectRange({ key: "BGM-SYSTEM.zip", start: 0, end: 0 });
+    result.body?.destroy?.();
+    const total = Number(result.contentRange?.split("/").pop());
+    return {
+      status: "readable",
+      bucket: bgmBucket,
+      key: "BGM-SYSTEM.zip",
+      sizeBytes: Number.isFinite(total) ? total : null,
+      testedBytes: 1
+    };
+  } catch (error) {
+    const httpStatus = Number(error?.$metadata?.httpStatusCode || error?.status || 0);
+    return {
+      status: httpStatus === 403 ? "access_denied" : httpStatus === 404 ? "not_found" : "error",
+      bucket: bgmBucket,
+      key: "BGM-SYSTEM.zip",
+      httpStatus: httpStatus || null,
+      code: error?.name || null
+    };
+  }
+}
 const handleTigrisRoute = createTigrisRouter({
   authenticateToken,
   isProduction,
@@ -78,6 +118,7 @@ async function api(req, res, url) {
   if (url.pathname === "/api/health" && req.method === "GET") {
     const supabaseConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
     const tigrisCfg = getTigrisConfig();
+    const bgmStorage = await probeBgmStorage();
     return json(res, 200, {
       ok: true,
       service: "ragnarok-browser-online-api",
@@ -87,7 +128,8 @@ async function api(req, res, url) {
       rathenaCredentialsPresent: isRathenaConfigured(),
       tigrisConfigured: tigrisCfg.configured,
       tigrisBucket: tigrisCfg.bucket,
-      tigrisEndpoint: tigrisCfg.endpoint
+      tigrisEndpoint: tigrisCfg.endpoint,
+      bgmStorage
     });
   }
   if (await handleTigrisRoute(req, res, url)) return;
