@@ -46,9 +46,9 @@ Do not download the multi-gigabyte archives into GitHub or the normal applicatio
 
 ### Stage A — isolated client foundation (this branch)
 - Add the migration specification and official-format Config.local.js template.
-- Keep the current launcher and Three.js client available as fallback.
-- Next implementation task: vendor/pin the upstream roBrowserLegacy and RemoteClient-JS source at reviewed commits, build them in an isolated path, and wire the Remote Client to a private GRF source.
-- No production traffic switch.
+- Add `scripts/build-robrowserlegacy.mjs`, which checks out upstream roBrowserLegacy at pinned commit `cc55f447eaca5f27c78e07778b3a02bb79801ec3`, installs its locked dependencies, builds the Online + Thread + PWA client, and copies the result to `dist/robrowser/`.
+- Add an isolated static route at `/robrowser/`; the existing root launcher and Three.js client remain the fallback.
+- Build is explicit (`npm run build:robrowser`) and is not part of the production build command yet. No production traffic switch.
 
 ### Stage B — resource proof
 - Provide the upstream RemoteClient-JS with the actual GRF archives and DATA.INI through a private volume or verified S3-compatible integration. Do not expose Tigris credentials to the browser.
@@ -72,7 +72,7 @@ Only switch the default game route after all acceptance tests pass. Retain a rol
 
 ## Client configuration template
 
-The example in `client/robrowserlegacy/Config.local.js.example` is a template only. Values such as host, ports, PACKETVER, Remote Client URL, and WebSocket proxy URL must be filled from the actual rAthena and Remote Client deployment. Do not deploy placeholder endpoints.
+The example in `client/robrowserlegacy/Config.local.js.example` is a template only. The isolated build script writes a safe starter `Config.local.js` with no server entries and no credentials. Values such as host, ports, PACKETVER, Remote Client URL, and WebSocket proxy URL must be filled from the actual rAthena and Remote Client deployment. Do not deploy placeholder endpoints.
 
 ## Acceptance checklist
 
@@ -89,4 +89,4 @@ The example in `client/robrowserlegacy/Config.local.js.example` is a template on
 
 ## Important limitation
 
-This branch currently contains migration documentation and a correctly shaped upstream client config template; it does not yet contain the upstream Client/RemoteClient source or a runnable game route. The upstream RemoteClient-JS expects local GRF files in its resources directory and documents GRF 0x200/0x300 without DES encryption; direct Tigris bucket access is not established. A private GRF delivery path and reachable rAthena + WebSocket proxy are required. Render's current single Node service and existing MySQL adapter do not by themselves provide those components. Do not deploy this branch as the live game until the resource and network gates pass.
+This branch now includes an explicit, pinned build script for the upstream roBrowserLegacy browser client and an isolated `/robrowser/` static route after that build is run. It still does not contain the RemoteClient-JS runtime or a live GRF delivery path. The upstream RemoteClient-JS expects local GRF files in its resources directory and documents GRF 0x200/0x300 without DES encryption; direct Tigris bucket access is not established. A private GRF delivery path and reachable rAthena + WebSocket proxy are required. Render's current single Node service and existing MySQL adapter do not by themselves provide those components. Do not switch the live game to this client until the resource and network gates pass.
