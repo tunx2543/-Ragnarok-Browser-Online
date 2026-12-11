@@ -678,3 +678,12 @@ export function renderGndPreview(host, gnd, texturePixels = new Map()) {
   canvas.title = texturePixels.size ? "GND preview using original GRF diffuse textures and surface UVs" : "GND geometry preview";
   host.replaceChildren(canvas);
 }
+
+
+/** Ragnarok GAT terrain types: only type 0 is walkable. Type 3 is cliff. */
+export function isGatTileWalkable(rawValue, version = "1.2") {
+  const raw = Number(rawValue) >>> 0;
+  const water = version === "1.3" && Boolean(raw & 0x80);
+  const type = version === "1.3" ? (raw & ~0x80) : raw;
+  return !water && type === 0;
+}
