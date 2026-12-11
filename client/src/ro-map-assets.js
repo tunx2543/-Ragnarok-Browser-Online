@@ -678,3 +678,25 @@ export function renderGndPreview(host, gnd, texturePixels = new Map()) {
   canvas.title = texturePixels.size ? "GND preview using original GRF diffuse textures and surface UVs" : "GND geometry preview";
   host.replaceChildren(canvas);
 }
+
+
+/** Ragnarok GAT terrain types: only type 0 is walkable. Type 3 is cliff. */
+export function isGatTileWalkable(rawValue, version = "1.2") {
+  const raw = Number(rawValue) >>> 0;
+  const water = version === "1.3" && Boolean(raw & 0x80);
+  const type = version === "1.3" ? (raw & ~0x80) : raw;
+  return !water && type === 0;
+}
+
+/** Bilinear height sample inside a GAT cell (corner order: NW, NE, SW, SE). */
+export function sampleGatHeight(gat, x, y) {
+  if (!gat?.heights?.length || !Number.isFinite(x) || !Number.isFinite(y)) return 0;
+  const gx = Math.max(0, Math.min(gat.width - 1, Math.floor(x)));
+  const gy = Math.max(0, Math.min(gat.height - 1, Math.floor(y)));
+  const fx = Math.max(0, Math.min(1, x - gx));
+  const fy = Math.max(0, Math.min(1, y - gy));
+  const i = (gy * gat.width + gx) * 4;
+  const north = gat.heights[i] + (gat.heights[i + 1] - gat.heights[i]) * fx;
+  const south = gat.heights[i + 2] + (gat.heights[i + 3] - gat.heights[i + 2]) * fx;
+  return north + (south - north) * fy;
+}
