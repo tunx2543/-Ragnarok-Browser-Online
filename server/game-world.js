@@ -127,12 +127,16 @@ export class GameWorldServer {
       if (isAvailable(x, y)) return { x, y };
     }
     // Sparse walkable regions should still work deterministically after random sampling.
-    const startX = near ? clamp(Math.floor(near.x), x0, x1) : x0;
-    const startY = near ? clamp(Math.floor(near.y), y0, y1) : y0;
-    for (let offsetY = 0; offsetY <= y1 - y0; offsetY++) {
-      const y = y0 + ((startY - y0 + offsetY) % (y1 - y0 + 1));
-      for (let offsetX = 0; offsetX <= x1 - x0; offsetX++) {
-        const x = x0 + ((startX - x0 + offsetX) % (x1 - x0 + 1));
+    const scanX0 = near ? Math.max(x0, Math.floor(near.x) - 10) : x0;
+    const scanX1 = near ? Math.min(x1, Math.floor(near.x) + 10) : x1;
+    const scanY0 = near ? Math.max(y0, Math.floor(near.y) - 10) : y0;
+    const scanY1 = near ? Math.min(y1, Math.floor(near.y) + 10) : y1;
+    const startX = near ? clamp(Math.floor(near.x), scanX0, scanX1) : x0;
+    const startY = near ? clamp(Math.floor(near.y), scanY0, scanY1) : y0;
+    for (let offsetY = 0; offsetY <= scanY1 - scanY0; offsetY++) {
+      const y = scanY0 + ((startY - scanY0 + offsetY) % (scanY1 - scanY0 + 1));
+      for (let offsetX = 0; offsetX <= scanX1 - scanX0; offsetX++) {
+        const x = scanX0 + ((startX - scanX0 + offsetX) % (scanX1 - scanX0 + 1));
         if (isAvailable(x, y)) return { x, y };
       }
     }
