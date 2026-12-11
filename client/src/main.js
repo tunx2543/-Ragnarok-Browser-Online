@@ -213,6 +213,35 @@ let currentCharacters = [];
 let activeSession = null;
 let clearCacheArmedUntil = 0;
 
+async function sendPresence(state = null, keepalive = false) {
+  if (!activeSession?.access_token) return;
+  const inWorld = state ? state === "online" : !gameView.hidden;
+  const char = inWorld ? hud?.char : null;
+  try {
+    await fetch("/api/presence", {
+      method: "POST",
+      keepalive,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${activeSession.access_token}` },
+      body: JSON.stringify({
+        character_name: char?.name || null,
+        map_name: char?.map || null,
+        presence_state: state || (inWorld ? "online" : "selecting_character")
+      })
+    });
+  } catch {}
+}
+
+setInterval(() => {
+  if (activeSession) {
+    sendPresence();
+    if (hud?.openWindows?.has("party")) hud._refreshFriendsList(true);
+  }
+}, 30_000);
+
+window.addEventListener("pagehide", () => {
+  if (activeSession?.access_token) sendPresence("offline", true);
+});
+
 // DOM references
 const lobbyView = document.querySelector("#lobby-view");
 const gameView = document.querySelector("#game-view");
@@ -571,6 +600,7 @@ document.querySelector("#local-auth-form").addEventListener("submit", e => {
 });
 
 document.querySelector("#btn-logout").addEventListener("click", async () => {
+  await sendPresence("offline", true);
   ws.disconnect();
   await supabase?.auth.signOut();
   activeSession = null;
@@ -657,6 +687,7 @@ function ensureEngineAndHud() {
       onReturnToLobby: () => {
         gameView.hidden = true;
         lobbyView.hidden = false;
+        sendPresence("selecting_character");
       }
     });
     if (activeSession) hud.setSupabaseSession(activeSession);
@@ -678,6 +709,7 @@ function enterWorld(charId) {
 
 // WebSocket Event Wiring
 ws.on("auth:ok", async msg => {
+  if (activeSession) sendPresence("selecting_character");
   document.querySelector("#supabase-auth-form").hidden = true;
   document.querySelector("#local-auth-form").hidden = true;
   document.querySelector("#char-lobby").hidden = false;
@@ -718,13 +750,7 @@ ws.on("map:enter", async msg => {
       hud.onMapState(pendingMapState);
       pendingMapState = null;
     }
-    if (activeSession) {
-      fetch("/api/presence", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${activeSession.access_token}` },
-        body: JSON.stringify({ character_name: msg.char?.name, map_name: msg.map, presence_state: "online" })
-      }).catch(() => {});
-    }
+      if (activeSession) sendPresence("online");
   } catch (err) {
     hud?.showToast(err.message);
     loadingText.textContent = err.message;
@@ -754,6 +780,7 @@ ws.on("char:update", msg => hud?.updateChar(msg.char));
 ws.on("combat:event", msg => hud?.onCombatEvent(msg));
 ws.on("npc:dialog", msg => hud?.onNpcDialog(msg));
 ws.on("party:update", msg => hud?.onPartyUpdate(msg.party));
+ws.on("party:invite", msg => hud?.onPartyInvite(msg));
 ws.on("chat:message", msg => hud?.onChatMessage(msg));
 ws.on("gm:announce", msg => hud?.showAnnouncement(msg.text, msg.sender));
 ws.on("mode:changed", msg => hud?.onModeChanged(msg.mode, msg.by));

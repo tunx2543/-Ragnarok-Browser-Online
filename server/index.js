@@ -104,10 +104,44 @@ async function authenticate(req) {
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   return authenticateToken(token);
 }
-async function getProfile(userId) {
-  if (!supabaseUrl || !secretKey) return null;
-  const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(userId)}&limit=1`, { privileged: true });
-  return rows?.[0] || null;
+async function getProfile(userId, email = "", token = "") {
+  if (!supabaseUrl || !publishableKey || !token) return null;
+  const query = `/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
+  let rows = await supabase(query, { token });
+  let profile = rows?.[0] || null;
+
+  if (!profile) {
+    // Provision a stable profile using the player's own JWT and owner-scoped RLS.
+    const localPart = String(email || "").split("@")[0] || "Player";
+    const safeBase = localPart.normalize("NFKD").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 15) || "Player";
+    const displayName = `${safeBase}_${String(userId).replace(/-/g, "").slice(-8)}`.slice(0, 24);
+    try {
+      await supabase("/rest/v1/ro_player_profiles", {
+        token, method: "POST", body: { user_id: userId, display_name: displayName }
+      });
+    } catch {
+      // A concurrent login may have created the row; re-read before failing.
+      rows = await supabase(query, { token });
+      profile = rows?.[0] || null;
+      if (!profile) throw new Error("สร้างโปรไฟล์ผู้เล่นไม่สำเร็จ");
+    }
+    if (!profile) {
+      rows = await supabase(query, { token });
+      profile = rows?.[0] || null;
+    }
+  }
+
+  if (profile?.display_name) {
+    const directoryQuery = `/rest/v1/ro_player_directory?select=user_id&user_id=eq.${encodeURIComponent(userId)}&limit=1`;
+    const directoryRows = await supabase(directoryQuery, { token });
+    if (!directoryRows?.length) {
+      await supabase("/rest/v1/ro_player_directory", {
+        token, method: "POST",
+        body: { user_id: userId, display_name: profile.display_name }
+      });
+    }
+  }
+  return profile;
 }
 async function readBody(req) {
   let raw = "";
@@ -119,7 +153,8 @@ async function readBody(req) {
 }
 async function api(req, res, url) {
   if (url.pathname === "/api/health" && req.method === "GET") {
-    const supabaseConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
+    const supabaseConfigured = Boolean(supabaseUrl && publishableKey);
+    const supabaseAdminConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
     const tigrisCfg = getTigrisConfig();
     const bgmStorage = await probeBgmStorage();
     return json(res, 200, {
@@ -128,6 +163,7 @@ async function api(req, res, url) {
       productionMode: isProduction,
       localAuthAllowed: !isProduction && !(supabaseUrl && publishableKey),
       supabaseConfigured,
+      supabaseAdminConfigured,
       supabaseAuthConfigured: Boolean(supabaseUrl && publishableKey),
       characterPersistenceConfigured: Boolean(supabaseUrl && publishableKey),
       rathenaCredentialsPresent: isRathenaConfigured(),
@@ -149,7 +185,7 @@ async function api(req, res, url) {
     if (!auth) return json(res, 401, { error: "กรุณาเข้าสู่ระบบใหม่" });
     if (url.pathname === "/api/me" && req.method === "GET") {
       try {
-        const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
+        const rows = await supabase(`/rest/v1/ro_player_profiles?select=user_id,rathena_account_id,display_name&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { token: auth.token });
         return json(res, 200, { user: { id: auth.user.id, email: auth.user.email }, profile: rows?.[0] || null, rathenaLinked: Boolean(rows?.[0]?.rathena_account_id) });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }
@@ -169,7 +205,7 @@ async function api(req, res, url) {
     }
     if (url.pathname === "/api/rathena/account" && req.method === "GET") {
       try {
-        const profiles = await supabase("/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq." + encodeURIComponent(auth.user.id) + "&limit=1", { privileged: true });
+        const profiles = await supabase("/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq." + encodeURIComponent(auth.user.id) + "&limit=1", { token: auth.token });
         const accountId = profiles?.[0]?.rathena_account_id;
         if (!accountId) return json(res, 404, { linked: false, error: "บัญชี Supabase นี้ยังไม่ได้ผูกกับ rAthena" });
         const account = await findRathenaAccount(accountId);
@@ -182,29 +218,95 @@ async function api(req, res, url) {
     if (url.pathname === "/api/friends" && req.method === "GET") {
       try {
         const uid = encodeURIComponent(auth.user.id);
-        const rows = await supabase(`/rest/v1/ro_friend_links?select=id,requester_id,addressee_id,status,created_at&or=(requester_id.eq.${uid},addressee_id.eq.${uid})&order=created_at.desc&limit=100`, { privileged: true });
-        return json(res, 200, { friends: rows || [] });
+        const links = await supabase(`/rest/v1/ro_friend_links?select=id,requester_id,addressee_id,status,created_at,updated_at&or=(requester_id.eq.${uid},addressee_id.eq.${uid})&order=created_at.desc&limit=100`, { token: auth.token });
+        const otherIds = [...new Set((links || []).map(row => row.requester_id === auth.user.id ? row.addressee_id : row.requester_id))];
+        if (!otherIds.length) return json(res, 200, { friends: [] });
+        const inList = otherIds.join(",");
+        const [profiles, presence] = await Promise.all([
+          supabase(`/rest/v1/ro_player_directory?select=user_id,display_name&user_id=in.(${inList})`, { token: auth.token }),
+          supabase(`/rest/v1/ro_presence?select=user_id,character_name,map_name,presence_state,last_seen_at&user_id=in.(${inList})`, { token: auth.token })
+        ]);
+        const profileById = new Map((profiles || []).map(row => [row.user_id, row]));
+        const presenceById = new Map((presence || []).map(row => [row.user_id, row]));
+        const friends = (links || []).map(link => {
+          const otherId = link.requester_id === auth.user.id ? link.addressee_id : link.requester_id;
+          return {
+            ...link,
+            direction: link.requester_id === auth.user.id ? "outgoing" : "incoming",
+            other: {
+              user_id: otherId,
+              display_name: profileById.get(otherId)?.display_name || "ผู้เล่น",
+              ...(() => {
+                const current = presenceById.get(otherId);
+                if (!current) return { presence_state: "offline", character_name: null, map_name: null, last_seen_at: null };
+                const lastSeen = Date.parse(current.last_seen_at || "");
+                const fresh = Number.isFinite(lastSeen) && Date.now() - lastSeen <= 90_000;
+                const online = fresh && current.presence_state === "online";
+                return {
+                  ...current,
+                  presence_state: online ? "online" : fresh && current.presence_state === "selecting_character" ? "selecting_character" : "offline",
+                  character_name: online ? current.character_name : null,
+                  map_name: online ? current.map_name : null
+                };
+              })()
+            }
+          };
+        });
+        return json(res, 200, { friends });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }
     if (url.pathname === "/api/friends" && req.method === "POST") {
       try {
         const input = await readBody(req);
-        if (input.action === "accept" && typeof input.id === "string") {
-          await supabase(`/rest/v1/ro_friend_links?id=eq.${encodeURIComponent(input.id)}&addressee_id=eq.${encodeURIComponent(auth.user.id)}`, {
-            privileged: true,
-            method: "PATCH",
-            body: { status: "accepted", updated_at: new Date().toISOString() }
-          });
-          return json(res, 200, { ok: true });
+        const uid = auth.user.id;
+        const action = String(input.action || "request");
+        if (action === "accept" || action === "decline") {
+          const id = typeof input.id === "string" ? input.id.trim() : "";
+          if (!/^[0-9a-f-]{36}$/i.test(id)) return json(res, 400, { error: "คำขอเพื่อนไม่ถูกต้อง" });
+          const rows = await supabase(`/rest/v1/ro_friend_links?select=id&${new URLSearchParams({ id: `eq.${id}`, addressee_id: `eq.${uid}`, status: "eq.pending" }).toString()}`, { token: auth.token });
+          if (!rows?.length) return json(res, 404, { error: "ไม่พบคำขอเพื่อนนี้ หรือคำขอถูกจัดการไปแล้ว" });
+          if (action === "accept") {
+            await supabase(`/rest/v1/ro_friend_links?id=eq.${encodeURIComponent(id)}&addressee_id=eq.${encodeURIComponent(uid)}&status=eq.pending`, {
+              token: auth.token, method: "PATCH", body: { status: "accepted", updated_at: new Date().toISOString() }
+            });
+          } else {
+            await supabase(`/rest/v1/ro_friend_links?id=eq.${encodeURIComponent(id)}&addressee_id=eq.${encodeURIComponent(uid)}&status=eq.pending`, {
+              token: auth.token, method: "DELETE"
+            });
+          }
+          return json(res, 200, { ok: true, action });
         }
-        const addresseeId = typeof input.addressee_id === "string" ? input.addressee_id.trim() : "";
-        if (!addresseeId || addresseeId === auth.user.id) return json(res, 400, { error: "UUID ผู้เล่นไม่ถูกต้อง" });
+        if (action === "remove") {
+          const id = typeof input.id === "string" ? input.id.trim() : "";
+          if (!/^[0-9a-f-]{36}$/i.test(id)) return json(res, 400, { error: "รายการเพื่อนไม่ถูกต้อง" });
+          const rows = await supabase(`/rest/v1/ro_friend_links?select=id&${new URLSearchParams({ id: `eq.${id}`, or: `(requester_id.eq.${uid},addressee_id.eq.${uid})` }).toString()}`, { token: auth.token });
+          if (!rows?.length) return json(res, 404, { error: "ไม่พบรายการเพื่อนนี้" });
+          await supabase(`/rest/v1/ro_friend_links?id=eq.${encodeURIComponent(id)}&or=(requester_id.eq.${encodeURIComponent(uid)},addressee_id.eq.${encodeURIComponent(uid)})`, { token: auth.token, method: "DELETE" });
+          return json(res, 200, { ok: true, action });
+        }
+        const displayName = typeof input.display_name === "string" ? input.display_name.trim().slice(0, 24) : "";
+        if (!displayName) return json(res, 400, { error: "กรุณาระบุชื่อตัวละคร/ชื่อผู้เล่น" });
+        const matches = await supabase(`/rest/v1/ro_player_directory?select=user_id,display_name&display_name=eq.${encodeURIComponent(displayName)}&limit=2`, { token: auth.token });
+        if (!matches?.length) return json(res, 404, { error: "ไม่พบชื่อผู้เล่นนี้" });
+        if (matches.length > 1) return json(res, 409, { error: "พบชื่อซ้ำ กรุณาใช้ชื่อที่ไม่ซ้ำกัน" });
+        const targetId = matches[0].user_id;
+        if (targetId === uid) return json(res, 400, { error: "ไม่สามารถเพิ่มตัวเองเป็นเพื่อนได้" });
+        const pairFilter = `or=(and(requester_id.eq.${encodeURIComponent(uid)},addressee_id.eq.${encodeURIComponent(targetId)}),and(requester_id.eq.${encodeURIComponent(targetId)},addressee_id.eq.${encodeURIComponent(uid)}))`;
+        const existing = await supabase(`/rest/v1/ro_friend_links?select=id,requester_id,addressee_id,status&${pairFilter}`, { token: auth.token });
+        const reversePending = (existing || []).find(row => row.requester_id === targetId && row.addressee_id === uid && row.status === "pending");
+        if (reversePending) {
+          await supabase(`/rest/v1/ro_friend_links?id=eq.${encodeURIComponent(reversePending.id)}&addressee_id=eq.${encodeURIComponent(uid)}&status=eq.pending`, {
+            token: auth.token, method: "PATCH", body: { status: "accepted", updated_at: new Date().toISOString() }
+          });
+          return json(res, 200, { ok: true, action: "accepted_existing_request" });
+        }
+        if ((existing || []).some(row => row.status === "accepted")) return json(res, 409, { error: "ผู้เล่นนี้เป็นเพื่อนอยู่แล้ว" });
+        if ((existing || []).some(row => row.status === "pending")) return json(res, 409, { error: "ส่งคำขอไปแล้ว กำลังรอการตอบรับ" });
         await supabase("/rest/v1/ro_friend_links", {
-          privileged: true,
-          method: "POST",
-          body: { requester_id: auth.user.id, addressee_id: addresseeId, status: "pending" }
+          token: auth.token, method: "POST",
+          body: { requester_id: uid, addressee_id: targetId }
         });
-        return json(res, 200, { ok: true });
+        return json(res, 200, { ok: true, action: "requested" });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }
     if (url.pathname === "/api/announcements" && req.method === "POST") {
@@ -228,9 +330,7 @@ async function api(req, res, url) {
       try {
         const input = await readBody(req);
         const state = ["online", "offline", "selecting_character"].includes(input.presence_state) ? input.presence_state : "online";
-        const profile = await supabase(`/rest/v1/ro_player_profiles?select=rathena_account_id&user_id=eq.${encodeURIComponent(auth.user.id)}&limit=1`, { privileged: true });
-        if (!profile?.[0]?.rathena_account_id) return json(res, 409, { error: "บัญชียังไม่ได้เชื่อมกับ rAthena" });
-        await supabase("/rest/v1/ro_presence?on_conflict=user_id", { privileged: true, method: "POST", body: { user_id: auth.user.id, character_name: typeof input.character_name === "string" ? input.character_name.slice(0, 24) : null, map_name: typeof input.map_name === "string" ? input.map_name.slice(0, 32) : null, presence_state: state, last_seen_at: new Date().toISOString() } });
+        await supabase("/rest/v1/ro_presence?on_conflict=user_id", { token: auth.token, method: "POST", body: { user_id: auth.user.id, character_name: typeof input.character_name === "string" ? input.character_name.slice(0, 24) : null, map_name: typeof input.map_name === "string" ? input.map_name.slice(0, 32) : null, presence_state: state, last_seen_at: new Date().toISOString() } });
         return json(res, 200, { ok: true });
       } catch (error) { return json(res, error.status || 503, { error: error.message }); }
     }

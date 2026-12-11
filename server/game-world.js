@@ -180,7 +180,24 @@ export class GameWorldServer {
       mapInst.navigation = { width, height, walkable };
       const spawned = this._initializeMapSpawns(mapInst);
       for (const [, other] of this.clients) {
-        if (other.char?.map === mapName) this._sendMapSnapshot(other);
+        if (other.char?.map !== mapName) continue;
+        const player = other.char;
+        if (!this._isWalkableMapCell(mapInst, player.x, player.y)) {
+          let safe = this._pickWalkableSpawn(mapInst, null, { x: player.x, y: player.y });
+          const fallback = mapInst.config.defaultSpawn;
+          if (!safe && this._isWalkableMapCell(mapInst, fallback.x, fallback.y)) safe = fallback;
+          if (!safe) safe = this._pickWalkableSpawn(mapInst);
+          if (safe) {
+            player.x = safe.x;
+            player.y = safe.y;
+            player.targetX = safe.x;
+            player.targetY = safe.y;
+            player.action = "idle";
+            this._send(other.ws, { type: "char:update", char: this._serializeChar(player) });
+            this._broadcastToMap(mapName, { type: "entity:upsert", entity: this._publicPlayer(player) }, player.id);
+          }
+        }
+        this._sendMapSnapshot(other);
       }
       return this._send(session.ws, { type: "map:navigation:ready", map: mapName, width, height, spawned });
     }
@@ -297,7 +314,9 @@ export class GameWorldServer {
         skillCooldowns: new Map(),
         lastChatAt: 0,
         lastPersistAt: 0,
-        persistInFlight: false
+        persistInFlight: false,
+        activeNpcId: null,
+        pendingPartyInvite: null
       };
       this.clients.set(ws, session);
       this._send(ws, {
@@ -315,6 +334,7 @@ export class GameWorldServer {
 
       ws.on("close", () => {
         if (session.char) {
+          this._removeFromParty(session.char);
           this._persistCharIfLinked(session.account, session.char).catch(err => {
             console.warn("[save] disconnect save failed:", err?.message || err);
           });
@@ -412,6 +432,10 @@ export class GameWorldServer {
         return this._handlePartyCreate(session, msg);
       case "party:invite":
         return this._handlePartyInvite(session, msg);
+      case "party:accept":
+        return this._handlePartyAccept(session);
+      case "party:decline":
+        return this._handlePartyDecline(session);
       case "party:leave":
         return this._handlePartyLeave(session);
       case "mode:set":
@@ -506,7 +530,7 @@ export class GameWorldServer {
       email = auth.user.email || accountId;
       if (this._isGmEmail(email)) gmLevel = 99;
       if (this.getProfile && this.findRathenaAccount) {
-        const profile = await this.getProfile(accountId).catch(() => null);
+        const profile = await this.getProfile(accountId, email).catch(() => null);
         if (profile?.rathena_account_id) {
           rathenaAccountId = Number(profile.rathena_account_id);
           // GM authorization is controlled only by the server-side GM_EMAILS allowlist.
@@ -706,6 +730,7 @@ export class GameWorldServer {
       return this._send(session.ws, { type: "error", message: "ไม่พบตัวละครที่เลือก" });
     }
     if (session.char) {
+      this._removeFromParty(session.char);
       this._broadcastToMap(session.char.map, { type: "entity:remove", id: session.char.id }, session.char.id);
     }
     char.gmLevel = acc.gmLevel;
@@ -729,6 +754,7 @@ export class GameWorldServer {
     char.targetY = char.y;
     char.action = "idle";
     session.attackTargetId = null;
+    session.movePath = null;
 
     this._send(session.ws, {
       type: "map:enter",
@@ -813,14 +839,128 @@ export class GameWorldServer {
     });
   }
 
+
+  _findWalkablePath(mapInstance, startX, startY, targetX, targetY, maxExpanded = 80_000) {
+    const nav = mapInstance?.navigation;
+    if (!nav || !this._isWalkableMapCell(mapInstance, startX, startY) ||
+        !this._isWalkableMapCell(mapInstance, targetX, targetY)) return null;
+    const width = nav.width, height = nav.height;
+    const start = Math.floor(startY) * width + Math.floor(startX);
+    const goal = Math.floor(targetY) * width + Math.floor(targetX);
+    if (start === goal) return [{ x: targetX, y: targetY }];
+
+    const total = width * height;
+    const gScore = new Float32Array(total);
+    gScore.fill(Infinity);
+    const cameFrom = new Int32Array(total);
+    cameFrom.fill(-1);
+    const closed = new Uint8Array(total);
+    const open = [];
+    const heuristic = (x, y) => {
+      const dx = Math.abs(x - Math.floor(targetX));
+      const dy = Math.abs(y - Math.floor(targetY));
+      return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
+    };
+    const push = node => {
+      let i = open.length;
+      open.push(node);
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (open[parent].f <= node.f) break;
+        open[i] = open[parent];
+        i = parent;
+      }
+      open[i] = node;
+    };
+    const pop = () => {
+      const first = open[0];
+      const last = open.pop();
+      if (open.length) {
+        let i = 0;
+        while (true) {
+          let child = i * 2 + 1;
+          if (child >= open.length) break;
+          if (child + 1 < open.length && open[child + 1].f < open[child].f) child++;
+          if (open[child].f >= last.f) break;
+          open[i] = open[child];
+          i = child;
+        }
+        open[i] = last;
+      }
+      return first;
+    };
+
+    const sx = start % width, sy = Math.floor(start / width);
+    gScore[start] = 0;
+    push({ index: start, f: heuristic(sx, sy) });
+    const directions = [
+      [-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1],
+      [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2],
+      [-1, 1, Math.SQRT2], [1, 1, Math.SQRT2]
+    ];
+    let expanded = 0;
+    let found = false;
+    while (open.length && expanded < maxExpanded) {
+      const current = pop();
+      const index = current.index;
+      if (closed[index]) continue;
+      if (index === goal) { found = true; break; }
+      closed[index] = 1;
+      expanded++;
+      const x = index % width, y = Math.floor(index / width);
+      for (const [dx, dy, cost] of directions) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const next = ny * width + nx;
+        if (closed[next] || !this._isWalkableMapCell(mapInstance, nx, ny)) continue;
+        if (dx && dy &&
+            (!this._isWalkableMapCell(mapInstance, x + dx, y) ||
+             !this._isWalkableMapCell(mapInstance, x, y + dy))) continue;
+        const tentative = gScore[index] + cost;
+        if (tentative >= gScore[next]) continue;
+        cameFrom[next] = index;
+        gScore[next] = tentative;
+        push({ index: next, f: tentative + heuristic(nx, ny) });
+      }
+    }
+    if (!found) return null;
+    const indices = [];
+    let at = goal;
+    while (at !== start) {
+      if (at < 0 || cameFrom[at] < 0) return null;
+      indices.push(at);
+      at = cameFrom[at];
+    }
+    if (indices.length === 0) return null;
+    indices.reverse();
+    const path = indices.map(index => ({ x: (index % width) + 0.5, y: Math.floor(index / width) + 0.5 }));
+    path[path.length - 1] = { x: targetX, y: targetY };
+    return path;
+  }
+
   _handleMove(session, msg) {
     const char = session.char;
     if (!char || char.hp <= 0) return;
+    const mapInst = this.maps.get(char.map);
+    const nav = mapInst?.navigation;
     const tx = Number(msg.x);
     const ty = Number(msg.y);
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
-    char.targetX = clamp(tx, 0, 512);
-    char.targetY = clamp(ty, 0, 512);
+    if (!Number.isFinite(tx) || !Number.isFinite(ty) || !nav) {
+      if (!nav) this._send(session.ws, { type: "toast", message: "กำลังโหลดข้อมูลเส้นทางของแผนที่ กรุณารอสักครู่" });
+      return;
+    }
+    if (tx < 0 || ty < 0 || tx >= nav.width || ty >= nav.height ||
+        !this._isWalkableMapCell(mapInst, tx, ty)) {
+      return this._send(session.ws, { type: "toast", message: "ตำแหน่งนี้เดินไปไม่ได้" });
+    }
+    const now = Date.now();
+    if (now - (session.lastMoveAt || 0) < 100) return;
+    session.lastMoveAt = now;
+    const path = this._findWalkablePath(mapInst, char.x, char.y, tx, ty);
+    if (!path) return this._send(session.ws, { type: "toast", message: "ไม่พบเส้นทางเดินไปยังตำแหน่งนี้" });
+    session.movePath = path;
+    char.targetX = path[0].x;
+    char.targetY = path[0].y;
     session.attackTargetId = null;
   }
 
@@ -843,6 +983,7 @@ export class GameWorldServer {
     const mapInst = this.maps.get(char.map);
     const mob = mapInst?.monsters.get(msg.targetId);
     if (!mob || mob.deadUntil > Date.now()) return;
+    session.movePath = null;
     session.attackTargetId = mob.id;
   }
 
@@ -865,13 +1006,25 @@ export class GameWorldServer {
       return this._send(session.ws, { type: "toast", message: "Zeny ไม่เพียงพอ" });
     }
 
+    const derived = computeDerivedStats(char, this.mode);
+    const mapInst = this.maps.get(char.map);
+    const targetMob = mapInst?.monsters.get(msg.targetId || session.attackTargetId);
+    if (skill.type === "physical" || skill.type === "magic") {
+      if (targetMob && targetMob.deadUntil > now) {
+        return this._send(session.ws, { type: "toast", message: "เป้าหมายตายไปแล้ว" });
+      }
+      if (!targetMob && !skill.aoe) {
+        return this._send(session.ws, { type: "toast", message: "เลือกมอนสเตอร์เป็นเป้าหมายก่อนใช้สกิล" });
+      }
+      if (targetMob && dist(char.x, char.y, targetMob.x, targetMob.y) > skill.range + 2) {
+        return this._send(session.ws, { type: "toast", message: "เป้าหมายอยู่ไกลเกินระยะสกิล" });
+      }
+    }
+
     char.sp -= skill.sp;
     if (skill.zenyCost) char.zeny -= skill.zenyCost;
     session.skillCooldowns.set(skill.id, now + skill.cooldownMs);
     char.action = skill.type === "magic" ? "cast" : "attack";
-
-    const derived = computeDerivedStats(char, this.mode);
-    const mapInst = this.maps.get(char.map);
 
     if (skill.type === "heal") {
       const amount = Math.floor((skill.power || 40) + char.stats.int * 3 + char.baseLv * 4);
@@ -900,8 +1053,7 @@ export class GameWorldServer {
       return;
     }
 
-    // Offensive skill
-    const targetMob = mapInst?.monsters.get(msg.targetId || session.attackTargetId);
+    // Offensive skill: target range was validated before consuming SP/Zeny.
     const center = targetMob || char;
     const hitMobs = [];
     if (skill.aoe) {
@@ -1056,7 +1208,8 @@ export class GameWorldServer {
 
   _giveItem(char, itemId, qty = 1) {
     const item = RO_ITEMS[itemId];
-    if (!item || qty < 1) return false;
+    qty = Math.floor(Number(qty));
+    if (!item || !Number.isSafeInteger(qty) || qty < 1) return false;
     if (item.type === "equip") {
       for (let i = 0; i < qty; i++) char.inventory.push({ itemId, qty: 1 });
     } else {
@@ -1097,13 +1250,14 @@ export class GameWorldServer {
   _handleItemEquip(session, msg) {
     const char = session.char;
     if (!char) return;
-    const idx = char.inventory.findIndex(x => x.itemId === msg.itemId);
+    const idx = char.inventory.findIndex(x => x.itemId === Number(msg.itemId) && x.qty > 0);
     if (idx < 0) return;
-    const item = RO_ITEMS[msg.itemId];
+    const item = RO_ITEMS[Number(msg.itemId)];
     if (!item || item.type !== "equip" || !item.slot) return;
 
     const prev = char.equipment[item.slot];
-    char.inventory.splice(idx, 1);
+    if (char.inventory[idx].qty > 1) char.inventory[idx].qty--;
+    else char.inventory.splice(idx, 1);
     if (prev) char.inventory.push({ itemId: prev, qty: 1 });
     char.equipment[item.slot] = item.id;
     this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
@@ -1126,6 +1280,7 @@ export class GameWorldServer {
     const drop = mapInst?.drops.get(msg.dropId);
     if (!drop) return;
     if (dist(char.x, char.y, drop.x, drop.y) > 6) {
+      session.movePath = null;
       char.targetX = drop.x;
       char.targetY = drop.y;
       return;
@@ -1144,6 +1299,11 @@ export class GameWorldServer {
     const mapInst = this.maps.get(char.map);
     const npc = mapInst?.npcs.find(n => n.id === msg.npcId);
     if (!npc) return;
+    if (dist(char.x, char.y, npc.x, npc.y) > 8) {
+      session.activeNpcId = null;
+      return this._send(session.ws, { type: "toast", message: "เดินเข้าไปใกล้ NPC ก่อนพูดคุย" });
+    }
+    session.activeNpcId = npc.id;
 
     if (npc.npcType === "kafra") {
       return this._send(session.ws, {
@@ -1213,6 +1373,26 @@ export class GameWorldServer {
   _handleNpcAction(session, msg) {
     const char = session.char;
     if (!char) return;
+    if (msg.action === "close") {
+      session.activeNpcId = null;
+      return;
+    }
+    const mapInst = this.maps.get(char.map);
+    const npc = mapInst?.npcs.find(n => n.id === session.activeNpcId);
+    if (!npc || dist(char.x, char.y, npc.x, npc.y) > 8) {
+      session.activeNpcId = null;
+      return this._send(session.ws, { type: "toast", message: "ต้องอยู่ใกล้ NPC เพื่อใช้บริการ" });
+    }
+    const action = String(msg.action || "");
+    const allowed =
+      (["heal", "save"].includes(action) && npc.npcType === "kafra") ||
+      (action === "job_change" && npc.npcType === "job_master") ||
+      (["buy", "sell"].includes(action) && npc.npcType === "shop") ||
+      (action === "warp" && npc.npcType === "warp");
+    if (!allowed) return this._send(session.ws, { type: "toast", message: "NPC นี้ไม่มีบริการดังกล่าว" });
+    if (action === "buy" && !(npc.items || []).includes(Number(msg.itemId))) {
+      return this._send(session.ws, { type: "toast", message: "ร้านค้านี้ไม่มีไอเทมดังกล่าว" });
+    }
     if (msg.action === "heal") {
       const d = computeDerivedStats(char, this.mode);
       char.hp = d.maxHp;
@@ -1245,7 +1425,7 @@ export class GameWorldServer {
       this._send(session.ws, { type: "toast", message: `เปลี่ยนอาชีพเป็น ${targetJob.name} สำเร็จ!` });
     } else if (msg.action === "buy") {
       const item = RO_ITEMS[Number(msg.itemId)];
-      const qty = clamp(Number(msg.qty) || 1, 1, 100);
+      const qty = clamp(Math.floor(Number(msg.qty) || 1), 1, 100);
       if (!item || !Number.isFinite(item.price) || item.price <= 0) return;
       const total = item.price * qty;
       if (char.zeny < total) return this._send(session.ws, { type: "toast", message: "Zeny ไม่พอ" });
@@ -1257,7 +1437,7 @@ export class GameWorldServer {
       const idx = char.inventory.findIndex(x => x.itemId === Number(msg.itemId));
       if (idx < 0) return;
       const item = RO_ITEMS[char.inventory[idx].itemId];
-      const qty = clamp(Number(msg.qty) || 1, 1, char.inventory[idx].qty);
+      const qty = clamp(Math.floor(Number(msg.qty) || 1), 1, char.inventory[idx].qty);
       const gain = Math.max(1, Math.floor((item?.price || 2) * 0.5)) * qty;
       char.inventory[idx].qty -= qty;
       if (char.inventory[idx].qty <= 0) char.inventory.splice(idx, 1);
@@ -1275,8 +1455,12 @@ export class GameWorldServer {
     const char = session.char;
     if (!char) return;
     const mapInst = this.maps.get(char.map);
-    const warp = mapInst?.warps[msg.warpIndex];
+    const warpIndex = Number(msg.warpIndex);
+    const warp = Number.isInteger(warpIndex) ? mapInst?.warps[warpIndex] : null;
     if (!warp) return;
+    if (dist(char.x, char.y, warp.x, warp.y) > warp.radius + 2) {
+      return this._send(session.ws, { type: "toast", message: "เดินเข้าไปใกล้ทางวาร์ปก่อน" });
+    }
     this._enterMap(session, warp.toMap, warp.toX, warp.toY);
   }
 
@@ -1306,9 +1490,9 @@ export class GameWorldServer {
 
     if (channel === "global") {
       this._broadcastAll(packet);
-    } else if (channel === "party" && char.partyId) {
-      const party = this.parties.get(char.partyId);
-      if (!party) return;
+    } else if (channel === "party") {
+      const party = char.partyId ? this.parties.get(char.partyId) : null;
+      if (!party) return this._send(session.ws, { type: "toast", message: "คุณยังไม่ได้อยู่ในปาร์ตี้" });
       for (const [ws, s] of this.clients) {
         if (s.char && party.memberIds.has(s.char.id)) this._send(ws, packet);
       }
@@ -1379,7 +1563,7 @@ export class GameWorldServer {
     }
     if (op === "item") {
       const id = Number(args[0]);
-      const qty = clamp(Number(args[1]) || 1, 1, 100);
+      const qty = clamp(Math.floor(Number(args[1]) || 1), 1, 100);
       if (!this._giveItem(char, id, qty)) {
         return this._send(session.ws, { type: "toast", message: "ไม่พบ Item ID (เช่น 501, 504, 1116, 1601, 1701)" });
       }
@@ -1455,24 +1639,73 @@ export class GameWorldServer {
     if (!char || !char.partyId) return;
     const party = this.parties.get(char.partyId);
     if (!party) return;
+    if (party.leaderId !== char.id) {
+      return this._send(session.ws, { type: "toast", message: "เฉพาะหัวหน้าปาร์ตี้เท่านั้นที่เชิญสมาชิกได้" });
+    }
+    if (party.memberIds.size >= 12) return this._send(session.ws, { type: "toast", message: "ปาร์ตี้เต็มแล้ว (สูงสุด 12 คน)" });
     const targetName = String(msg.targetName || "").trim().toLowerCase();
     const targetSess = [...this.clients.values()].find(s => s.char?.name.toLowerCase() === targetName);
     if (!targetSess) return this._send(session.ws, { type: "toast", message: "ไม่พบผู้เล่นออนไลน์ชื่อนี้" });
-    targetSess.char.partyId = party.id;
-    party.memberIds.add(targetSess.char.id);
+    if (targetSess.char.partyId) return this._send(session.ws, { type: "toast", message: "ผู้เล่นนี้อยู่ในปาร์ตี้แล้ว" });
+    targetSess.pendingPartyInvite = { partyId: party.id, inviterId: char.id, expiresAt: Date.now() + 30_000 };
+    this._send(targetSess.ws, {
+      type: "party:invite",
+      party: { id: party.id, name: party.name },
+      inviter: { id: char.id, name: char.name },
+      expiresAt: targetSess.pendingPartyInvite.expiresAt
+    });
+    this._send(session.ws, { type: "toast", message: "ส่งคำเชิญเข้าปาร์ตี้แล้ว" });
+  }
+
+  _handlePartyAccept(session) {
+    const char = session.char;
+    const invite = session.pendingPartyInvite;
+    if (!char || !invite || invite.expiresAt < Date.now()) {
+      session.pendingPartyInvite = null;
+      return this._send(session.ws, { type: "toast", message: "คำเชิญหมดอายุหรือไม่มีคำเชิญค้างอยู่" });
+    }
+    if (char.partyId) {
+      session.pendingPartyInvite = null;
+      return this._send(session.ws, { type: "toast", message: "คุณอยู่ในปาร์ตี้แล้ว" });
+    }
+    const party = this.parties.get(invite.partyId);
+    if (!party || party.memberIds.size >= 12) {
+      session.pendingPartyInvite = null;
+      return this._send(session.ws, { type: "toast", message: "ปาร์ตี้ไม่มีอยู่แล้วหรือเต็มแล้ว" });
+    }
+    session.pendingPartyInvite = null;
+    char.partyId = party.id;
+    party.memberIds.add(char.id);
+    this._syncParty(party);
+    this._send(session.ws, { type: "toast", message: "เข้าร่วมปาร์ตี้แล้ว" });
+  }
+
+  _handlePartyDecline(session) {
+    const invite = session.pendingPartyInvite;
+    session.pendingPartyInvite = null;
+    if (!invite) return;
+    const inviter = [...this.clients.values()].find(s => s.char?.id === invite.inviterId);
+    if (inviter) this._send(inviter.ws, { type: "toast", message: (session.char?.name || "ผู้เล่น") + " ปฏิเสธคำเชิญปาร์ตี้" });
+  }
+
+  _removeFromParty(char) {
+    if (!char?.partyId) return;
+    const party = this.parties.get(char.partyId);
+    char.partyId = null;
+    if (!party) return;
+    party.memberIds.delete(char.id);
+    if (party.memberIds.size === 0) {
+      this.parties.delete(party.id);
+      return;
+    }
+    if (party.leaderId === char.id) party.leaderId = party.memberIds.values().next().value;
     this._syncParty(party);
   }
 
   _handlePartyLeave(session) {
     const char = session.char;
     if (!char || !char.partyId) return;
-    const party = this.parties.get(char.partyId);
-    char.partyId = null;
-    if (party) {
-      party.memberIds.delete(char.id);
-      if (party.memberIds.size === 0) this.parties.delete(party.id);
-      else this._syncParty(party);
-    }
+    this._removeFromParty(char);
     this._send(session.ws, { type: "party:update", party: null });
   }
 
@@ -1550,6 +1783,21 @@ export class GameWorldServer {
         }
       }
 
+      // Advance through server-computed GAT waypoints before moving toward the target.
+      if (session.movePath?.length) {
+        while (session.movePath.length && dist(char.x, char.y, session.movePath[0].x, session.movePath[0].y) <= 0.25) {
+          session.movePath.shift();
+        }
+        if (session.movePath.length) {
+          char.targetX = session.movePath[0].x;
+          char.targetY = session.movePath[0].y;
+        } else {
+          session.movePath = null;
+          char.targetX = char.x;
+          char.targetY = char.y;
+        }
+      }
+
       // Move player toward targetX, targetY
       const dx = char.targetX - char.x;
       const dy = char.targetY - char.y;
@@ -1557,8 +1805,26 @@ export class GameWorldServer {
       if (d > 0.25) {
         const moveSpeed = 6.5; // GAT cells / sec
         const step = Math.min(d, moveSpeed * dt);
-        char.x += (dx / d) * step;
-        char.y += (dy / d) * step;
+        const nextX = char.x + (dx / d) * step;
+        const nextY = char.y + (dy / d) * step;
+        // Server-side collision against the map's registered GAT walkability grid.
+        // Try axis sliding when a diagonal cell is blocked; never move through a wall.
+        if (this._isWalkableMapCell(mapInst, nextX, nextY)) {
+          char.x = nextX;
+          char.y = nextY;
+        } else {
+          const canX = this._isWalkableMapCell(mapInst, nextX, char.y);
+          const canY = this._isWalkableMapCell(mapInst, char.x, nextY);
+          if (canX && (!canY || Math.abs(dx) >= Math.abs(dy))) char.x = nextX;
+          else if (canY) char.y = nextY;
+          else {
+            char.targetX = char.x;
+            char.targetY = char.y;
+            char.action = "idle";
+            this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+            continue;
+          }
+        }
         char.dir = computeDir(dx, dy);
         char.action = "walk";
         this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
