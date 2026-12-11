@@ -1,17 +1,26 @@
-/*
- * roBrowserLegacy client configuration template.
- * Copy into the roBrowserLegacy build as Config.local.js only after replacing
- * every placeholder with the deployed rAthena and Remote Client values.
- * Never put Tigris access keys, Supabase secret keys, or database passwords here.
+/**
+ * roBrowserLegacy Local Configuration Overrides.
+ * This file is loaded by roBrowserLegacy and merged over src/Config.js.
+ * Replace every placeholder with the real, reachable service values.
+ * PACKETVER must match the rAthena build exactly.
+ * Do not put Tigris/Supabase/database secrets in this browser-visible file.
  */
-window.ROConfig = {
-  address: "RATHENA_LOGIN_HOST",
-  port: 6900,
-  packetver: 20120410,
-  renewal: false,
-  socketProxy: "wss://YOUR-WEBSOCKET-PROXY/ws/",
-  remoteClient: "https://YOUR-PRIVATE-REMOTE-CLIENT/",
-  forceUseAddress: true,
-  skipIntro: true,
-  skipServerList: false
+window.ROConfigLocal = {
+  servers: [
+    {
+      display: "Ragnarok Browser Online",
+      desc: "Pre-Renewal",
+      address: "RATHENA_LOGIN_HOST",
+      port: 6900,
+      version: 25,
+      langtype: 12,
+      packetver: 20120410, // ONLY use when rAthena is built with this exact PACKETVER.
+      renewal: false,
+      packetKeys: false,
+      socketProxy: "wss://YOUR-WEBSOCKET-PROXY/",
+      forceUseAddress: true,
+      adminList: []
+    }
+  ],
+  remoteClient: "https://YOUR-REMOTE-CLIENT/"
 };
