@@ -41,6 +41,7 @@ export class RoGameHud {
     this.friendsData = [];
     this.friendsLoaded = false;
     this.friendsLoading = false;
+    this.friendsError = null;
     this.supabaseSession = null;
 
     this._buildDom();
@@ -1010,6 +1011,8 @@ export class RoGameHud {
       flist.className = "ro-friend-list";
       if (this.friendsLoading) {
         flist.textContent = "กำลังโหลดรายชื่อเพื่อน...";
+      } else if (this.friendsError) {
+        flist.textContent = this.friendsError;
       } else if (!this.friendsLoaded) {
         flist.textContent = "กดรีเฟรชเพื่อโหลดรายชื่อเพื่อน";
       } else if (!this.friendsData.length) {
@@ -1088,6 +1091,7 @@ export class RoGameHud {
   async _refreshFriendsList(force = false) {
     if (!this.supabaseSession || this.friendsLoading || (this.friendsLoaded && !force)) return;
     this.friendsLoading = true;
+    this.friendsError = null;
     if (this.openWindows.has("party")) this._renderPartyWindow();
     try {
       const res = await fetch("/api/friends", {
@@ -1100,7 +1104,8 @@ export class RoGameHud {
         this.friendsLoaded = true;
       }
     } catch (error) {
-      this.showToast(error.message || "โหลดรายชื่อเพื่อนไม่สำเร็จ");
+      this.friendsError = error.message || "โหลดรายชื่อเพื่อนไม่สำเร็จ";
+      this.showToast(this.friendsError);
     } finally {
       this.friendsLoading = false;
       if (this.openWindows.has("party")) this._renderPartyWindow();
