@@ -108,11 +108,11 @@ export class GameWorldServer {
   _pickWalkableSpawn(mapInstance, area = [110, 190, 110, 190], near = null) {
     const nav = mapInstance?.navigation;
     if (!nav) return null;
-    let [x0, x1, y0, y1] = area || [0, nav.width - 1, 0, nav.height - 1];
-    x0 = clamp(Math.floor(Math.min(x0, x1)), 0, nav.width - 1);
-    x1 = clamp(Math.ceil(Math.max(x0, x1)), 0, nav.width - 1);
-    y0 = clamp(Math.floor(Math.min(y0, y1)), 0, nav.height - 1);
-    y1 = clamp(Math.ceil(Math.max(y0, y1)), 0, nav.height - 1);
+    const [rawX0, rawX1, rawY0, rawY1] = area || [0, nav.width - 1, 0, nav.height - 1];
+    let x0 = clamp(Math.floor(Math.min(rawX0, rawX1)), 0, nav.width - 1);
+    let x1 = clamp(Math.ceil(Math.max(rawX0, rawX1)), 0, nav.width - 1);
+    let y0 = clamp(Math.floor(Math.min(rawY0, rawY1)), 0, nav.height - 1);
+    let y1 = clamp(Math.ceil(Math.max(rawY0, rawY1)), 0, nav.height - 1);
     if (x1 < x0 || y1 < y0) return null;
 
     for (let attempt = 0; attempt < 500; attempt++) {
