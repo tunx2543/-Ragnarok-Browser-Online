@@ -1188,7 +1188,8 @@ export class GameWorldServer {
 
   _giveItem(char, itemId, qty = 1) {
     const item = RO_ITEMS[itemId];
-    if (!item || qty < 1) return false;
+    qty = Math.floor(Number(qty));
+    if (!item || !Number.isSafeInteger(qty) || qty < 1) return false;
     if (item.type === "equip") {
       for (let i = 0; i < qty; i++) char.inventory.push({ itemId, qty: 1 });
     } else {
@@ -1229,13 +1230,14 @@ export class GameWorldServer {
   _handleItemEquip(session, msg) {
     const char = session.char;
     if (!char) return;
-    const idx = char.inventory.findIndex(x => x.itemId === msg.itemId);
+    const idx = char.inventory.findIndex(x => x.itemId === Number(msg.itemId) && x.qty > 0);
     if (idx < 0) return;
-    const item = RO_ITEMS[msg.itemId];
+    const item = RO_ITEMS[Number(msg.itemId)];
     if (!item || item.type !== "equip" || !item.slot) return;
 
     const prev = char.equipment[item.slot];
-    char.inventory.splice(idx, 1);
+    if (char.inventory[idx].qty > 1) char.inventory[idx].qty--;
+    else char.inventory.splice(idx, 1);
     if (prev) char.inventory.push({ itemId: prev, qty: 1 });
     char.equipment[item.slot] = item.id;
     this._send(session.ws, { type: "char:update", char: this._serializeChar(char) });
@@ -1368,7 +1370,7 @@ export class GameWorldServer {
       (["buy", "sell"].includes(action) && npc.npcType === "shop") ||
       (action === "warp" && npc.npcType === "warp");
     if (!allowed) return this._send(session.ws, { type: "toast", message: "NPC นี้ไม่มีบริการดังกล่าว" });
-    if (["buy", "sell"].includes(action) && !(npc.items || []).includes(Number(msg.itemId))) {
+    if (action === "buy" && !(npc.items || []).includes(Number(msg.itemId))) {
       return this._send(session.ws, { type: "toast", message: "ร้านค้านี้ไม่มีไอเทมดังกล่าว" });
     }
     if (msg.action === "heal") {
@@ -1403,7 +1405,7 @@ export class GameWorldServer {
       this._send(session.ws, { type: "toast", message: `เปลี่ยนอาชีพเป็น ${targetJob.name} สำเร็จ!` });
     } else if (msg.action === "buy") {
       const item = RO_ITEMS[Number(msg.itemId)];
-      const qty = clamp(Number(msg.qty) || 1, 1, 100);
+      const qty = clamp(Math.floor(Number(msg.qty) || 1), 1, 100);
       if (!item || !Number.isFinite(item.price) || item.price <= 0) return;
       const total = item.price * qty;
       if (char.zeny < total) return this._send(session.ws, { type: "toast", message: "Zeny ไม่พอ" });
@@ -1415,7 +1417,7 @@ export class GameWorldServer {
       const idx = char.inventory.findIndex(x => x.itemId === Number(msg.itemId));
       if (idx < 0) return;
       const item = RO_ITEMS[char.inventory[idx].itemId];
-      const qty = clamp(Number(msg.qty) || 1, 1, char.inventory[idx].qty);
+      const qty = clamp(Math.floor(Number(msg.qty) || 1), 1, char.inventory[idx].qty);
       const gain = Math.max(1, Math.floor((item?.price || 2) * 0.5)) * qty;
       char.inventory[idx].qty -= qty;
       if (char.inventory[idx].qty <= 0) char.inventory.splice(idx, 1);
@@ -1541,7 +1543,7 @@ export class GameWorldServer {
     }
     if (op === "item") {
       const id = Number(args[0]);
-      const qty = clamp(Number(args[1]) || 1, 1, 100);
+      const qty = clamp(Math.floor(Number(args[1]) || 1), 1, 100);
       if (!this._giveItem(char, id, qty)) {
         return this._send(session.ws, { type: "toast", message: "ไม่พบ Item ID (เช่น 501, 504, 1116, 1601, 1701)" });
       }
