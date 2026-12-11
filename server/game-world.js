@@ -317,6 +317,7 @@ export class GameWorldServer {
 
       ws.on("close", () => {
         if (session.char) {
+          this._removeFromParty(session.char);
           this._persistCharIfLinked(session.account, session.char).catch(err => {
             console.warn("[save] disconnect save failed:", err?.message || err);
           });
@@ -712,6 +713,7 @@ export class GameWorldServer {
       return this._send(session.ws, { type: "error", message: "ไม่พบตัวละครที่เลือก" });
     }
     if (session.char) {
+      this._removeFromParty(session.char);
       this._broadcastToMap(session.char.map, { type: "entity:remove", id: session.char.id }, session.char.id);
     }
     char.gmLevel = acc.gmLevel;
@@ -1560,16 +1562,24 @@ export class GameWorldServer {
     if (inviter) this._send(inviter.ws, { type: "toast", message: (session.char?.name || "ผู้เล่น") + " ปฏิเสธคำเชิญปาร์ตี้" });
   }
 
+  _removeFromParty(char) {
+    if (!char?.partyId) return;
+    const party = this.parties.get(char.partyId);
+    char.partyId = null;
+    if (!party) return;
+    party.memberIds.delete(char.id);
+    if (party.memberIds.size === 0) {
+      this.parties.delete(party.id);
+      return;
+    }
+    if (party.leaderId === char.id) party.leaderId = party.memberIds.values().next().value;
+    this._syncParty(party);
+  }
+
   _handlePartyLeave(session) {
     const char = session.char;
     if (!char || !char.partyId) return;
-    const party = this.parties.get(char.partyId);
-    char.partyId = null;
-    if (party) {
-      party.memberIds.delete(char.id);
-      if (party.memberIds.size === 0) this.parties.delete(party.id);
-      else this._syncParty(party);
-    }
+    this._removeFromParty(char);
     this._send(session.ws, { type: "party:update", party: null });
   }
 
