@@ -18,15 +18,15 @@ These pieces must not be represented as an already-working rAthena MMORPG connec
 ## Target topology
 
 1. Browser loads the roBrowserLegacy web client.
-2. roBrowserLegacy loads game resources from a Remote Client HTTP endpoint. The Remote Client must read the private GRF archives from Tigris (or a mounted private volume) and expose the resource URLs expected by roBrowserLegacy.
-3. Browser connects to a WebSocket-to-TCP proxy. The proxy forwards to rAthena login/char/map servers.
+2. roBrowserLegacy loads game resources from a Remote Client HTTP endpoint. The upstream RemoteClient-JS currently expects GRF files plus DATA.INI in its resources directory (or mounted volume); it does not automatically read this project's Tigris bucket. Tigris-to-RemoteClient delivery therefore needs a tested S3-compatible mount/download adapter or a secure private staging volume.
+3. Browser connects to a WebSocket-to-TCP proxy. The upstream unified RemoteClient-JS can also provide the static client and WebSocket proxy on one port, forwarding to rAthena login/char/map servers.
 4. rAthena owns authoritative gameplay and its MySQL schema.
 5. Supabase remains the website identity/profile/announcement layer. A trusted account-linking service maps a Supabase user to a real rAthena account; it must not invent or duplicate gameplay state.
 
 ## Compatibility gates (do these before switching production)
 
-- Confirm the actual GRF archive format/encryption is supported by the selected Remote Client. The existing custom GRF range reader is not automatically compatible with roBrowserLegacy's Remote Client API.
-- Confirm `data.grf` and `official_data.grf` precedence. Use a real DATA.INI / explicit GRF list; do not assume alphabetical ordering.
+- Confirm the actual GRF archive format/encryption is supported by RemoteClient-JS. Its published documentation states support for GRF 0x200/0x300 without DES encryption; the existing custom GRF range reader is not automatically compatible with its API. Validate the user's actual archives before committing to this path.
+- Confirm `data.grf` and `official_data.grf` precedence. Create a real DATA.INI / explicit GRF list for these exact object names; do not rename `official_data.grf` to `rdata.grf` without testing and do not assume alphabetical ordering.
 - Confirm the Pre-Renewal client packet date (PACKETVER) against the exact rAthena build and client data. The date must be a deliberate, tested value, not inferred from the database.
 - Disable packet obfuscation unless the selected client/proxy implementation explicitly supports it.
 - Confirm the server advertises public, reachable login/char/map endpoints and the proxy permits only those configured destinations.
@@ -44,14 +44,14 @@ Do not download the multi-gigabyte archives into GitHub or the normal applicatio
 
 ## Migration stages
 
-### Stage A — isolated client shell (this branch)
-- Add roBrowserLegacy in a separate build/output path.
-- Add a dedicated client config template; never put secrets in browser config.
+### Stage A — isolated client foundation (this branch)
+- Add the migration specification and official-format Config.local.js template.
 - Keep the current launcher and Three.js client available as fallback.
+- Next implementation task: vendor/pin the upstream roBrowserLegacy and RemoteClient-JS source at reviewed commits, build them in an isolated path, and wire the Remote Client to a private GRF source.
 - No production traffic switch.
 
 ### Stage B — resource proof
-- Point Remote Client at the private GRF store.
+- Provide the upstream RemoteClient-JS with the actual GRF archives and DATA.INI through a private volume or verified S3-compatible integration. Do not expose Tigris credentials to the browser.
 - Load actual Prontera map files, textures, sprites, ACT animations, and BGM from the user's archives.
 - Record missing-resource requests and compare the rendered result against a known-good desktop client.
 - Test mobile Chrome memory and load times.
@@ -89,4 +89,4 @@ The example in `client/robrowserlegacy/Config.local.js.example` is a template on
 
 ## Important limitation
 
-This stage does not claim that the new client is already connected or playable. A Remote Client backed by Tigris and a reachable rAthena + WebSocket proxy are required. Render's current single Node service and existing MySQL adapter do not by themselves provide those components.
+This branch currently contains migration documentation and a correctly shaped upstream client config template; it does not yet contain the upstream Client/RemoteClient source or a runnable game route. The upstream RemoteClient-JS expects local GRF files in its resources directory and documents GRF 0x200/0x300 without DES encryption; direct Tigris bucket access is not established. A private GRF delivery path and reachable rAthena + WebSocket proxy are required. Render's current single Node service and existing MySQL adapter do not by themselves provide those components. Do not deploy this branch as the live game until the resource and network gates pass.
