@@ -115,6 +115,8 @@ export class GameWorldServer {
     let y1 = clamp(Math.ceil(Math.max(rawY0, rawY1)), 0, nav.height - 1);
     if (x1 < x0 || y1 < y0) return null;
 
+    const isAvailable = (x, y) => this._isWalkableMapCell(mapInstance, x, y) &&
+      ![...mapInstance.monsters.values()].some(m => m.deadUntil <= Date.now() && dist(m.x, m.y, x, y) < 2);
     for (let attempt = 0; attempt < 500; attempt++) {
       const x = near
         ? clamp(Math.floor(near.x + (Math.random() * 2 - 1) * 10), x0, x1)
@@ -122,9 +124,17 @@ export class GameWorldServer {
       const y = near
         ? clamp(Math.floor(near.y + (Math.random() * 2 - 1) * 10), y0, y1)
         : Math.floor(y0 + Math.random() * (y1 - y0 + 1));
-      if (!this._isWalkableMapCell(mapInstance, x, y)) continue;
-      const occupied = [...mapInstance.monsters.values()].some(m => m.deadUntil <= Date.now() && dist(m.x, m.y, x, y) < 2);
-      if (!occupied) return { x, y };
+      if (isAvailable(x, y)) return { x, y };
+    }
+    // Sparse walkable regions should still work deterministically after random sampling.
+    const startX = near ? clamp(Math.floor(near.x), x0, x1) : x0;
+    const startY = near ? clamp(Math.floor(near.y), y0, y1) : y0;
+    for (let offsetY = 0; offsetY <= y1 - y0; offsetY++) {
+      const y = y0 + ((startY - y0 + offsetY) % (y1 - y0 + 1));
+      for (let offsetX = 0; offsetX <= x1 - x0; offsetX++) {
+        const x = x0 + ((startX - x0 + offsetX) % (x1 - x0 + 1));
+        if (isAvailable(x, y)) return { x, y };
+      }
     }
     return null;
   }
