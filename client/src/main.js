@@ -207,6 +207,7 @@ app.innerHTML = `
 // Core singletons
 const vfs = new GrfVirtualFileSystem();
 const assets = new RoAssetLoader(vfs);
+bgmPlayer.setMapTableProvider(async () => vfs.readFile("data/mp3nametable.txt"));
 const ws = new RoWebSocketClient();
 
 let engine = null;
