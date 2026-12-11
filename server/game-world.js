@@ -297,7 +297,8 @@ export class GameWorldServer {
         skillCooldowns: new Map(),
         lastChatAt: 0,
         lastPersistAt: 0,
-        persistInFlight: false
+        persistInFlight: false,
+        activeNpcId: null
       };
       this.clients.set(ws, session);
       this._send(ws, {
@@ -816,11 +817,24 @@ export class GameWorldServer {
   _handleMove(session, msg) {
     const char = session.char;
     if (!char || char.hp <= 0) return;
+    const mapInst = this.maps.get(char.map);
+    const nav = mapInst?.navigation;
     const tx = Number(msg.x);
     const ty = Number(msg.y);
-    if (!Number.isFinite(tx) || !Number.isFinite(ty)) return;
-    char.targetX = clamp(tx, 0, 512);
-    char.targetY = clamp(ty, 0, 512);
+    if (!Number.isFinite(tx) || !Number.isFinite(ty) || !nav) {
+      if (!nav) this._send(session.ws, { type: "toast", message: "กำลังโหลดข้อมูลเส้นทางของแผนที่ กรุณารอสักครู่" });
+      return;
+    }
+
+    // The server validates the destination against the registered GAT grid.
+    // Limit each click target to prevent client-side teleport requests.
+    if (tx < 0 || ty < 0 || tx >= nav.width || ty >= nav.height ||
+        dist(char.x, char.y, tx, ty) > 40 ||
+        !this._isWalkableMapCell(mapInst, tx, ty)) {
+      return this._send(session.ws, { type: "toast", message: "ตำแหน่งนี้เดินไปไม่ได้" });
+    }
+    char.targetX = tx;
+    char.targetY = ty;
     session.attackTargetId = null;
   }
 
@@ -1144,6 +1158,11 @@ export class GameWorldServer {
     const mapInst = this.maps.get(char.map);
     const npc = mapInst?.npcs.find(n => n.id === msg.npcId);
     if (!npc) return;
+    if (dist(char.x, char.y, npc.x, npc.y) > 8) {
+      session.activeNpcId = null;
+      return this._send(session.ws, { type: "toast", message: "เดินเข้าไปใกล้ NPC ก่อนพูดคุย" });
+    }
+    session.activeNpcId = npc.id;
 
     if (npc.npcType === "kafra") {
       return this._send(session.ws, {
@@ -1213,6 +1232,26 @@ export class GameWorldServer {
   _handleNpcAction(session, msg) {
     const char = session.char;
     if (!char) return;
+    if (msg.action === "close") {
+      session.activeNpcId = null;
+      return;
+    }
+    const mapInst = this.maps.get(char.map);
+    const npc = mapInst?.npcs.find(n => n.id === session.activeNpcId);
+    if (!npc || dist(char.x, char.y, npc.x, npc.y) > 8) {
+      session.activeNpcId = null;
+      return this._send(session.ws, { type: "toast", message: "ต้องอยู่ใกล้ NPC เพื่อใช้บริการ" });
+    }
+    const action = String(msg.action || "");
+    const allowed =
+      (["heal", "save"].includes(action) && npc.npcType === "kafra") ||
+      (action === "job_change" && npc.npcType === "job_master") ||
+      (["buy", "sell"].includes(action) && npc.npcType === "shop") ||
+      (action === "warp" && npc.npcType === "warp");
+    if (!allowed) return this._send(session.ws, { type: "toast", message: "NPC นี้ไม่มีบริการดังกล่าว" });
+    if (["buy", "sell"].includes(action) && !(npc.items || []).includes(Number(msg.itemId))) {
+      return this._send(session.ws, { type: "toast", message: "ร้านค้านี้ไม่มีไอเทมดังกล่าว" });
+    }
     if (msg.action === "heal") {
       const d = computeDerivedStats(char, this.mode);
       char.hp = d.maxHp;
@@ -1275,8 +1314,12 @@ export class GameWorldServer {
     const char = session.char;
     if (!char) return;
     const mapInst = this.maps.get(char.map);
-    const warp = mapInst?.warps[msg.warpIndex];
+    const warpIndex = Number(msg.warpIndex);
+    const warp = Number.isInteger(warpIndex) ? mapInst?.warps[warpIndex] : null;
     if (!warp) return;
+    if (dist(char.x, char.y, warp.x, warp.y) > warp.radius + 2) {
+      return this._send(session.ws, { type: "toast", message: "เดินเข้าไปใกล้ทางวาร์ปก่อน" });
+    }
     this._enterMap(session, warp.toMap, warp.toX, warp.toY);
   }
 
@@ -1557,8 +1600,26 @@ export class GameWorldServer {
       if (d > 0.25) {
         const moveSpeed = 6.5; // GAT cells / sec
         const step = Math.min(d, moveSpeed * dt);
-        char.x += (dx / d) * step;
-        char.y += (dy / d) * step;
+        const nextX = char.x + (dx / d) * step;
+        const nextY = char.y + (dy / d) * step;
+        // Server-side collision against the map's registered GAT walkability grid.
+        // Try axis sliding when a diagonal cell is blocked; never move through a wall.
+        if (this._isWalkableMapCell(mapInst, nextX, nextY)) {
+          char.x = nextX;
+          char.y = nextY;
+        } else {
+          const canX = this._isWalkableMapCell(mapInst, nextX, char.y);
+          const canY = this._isWalkableMapCell(mapInst, char.x, nextY);
+          if (canX && (!canY || Math.abs(dx) >= Math.abs(dy))) char.x = nextX;
+          else if (canY) char.y = nextY;
+          else {
+            char.targetX = char.x;
+            char.targetY = char.y;
+            char.action = "idle";
+            this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
+            continue;
+          }
+        }
         char.dir = computeDir(dx, dy);
         char.action = "walk";
         this._broadcastToMap(char.map, { type: "entity:upsert", entity: this._publicPlayer(char) });
