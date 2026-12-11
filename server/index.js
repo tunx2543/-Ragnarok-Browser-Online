@@ -263,18 +263,29 @@ async function api(req, res, url) {
   }
   return json(res, 404, { error: "Not found" });
 }
-const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".json":"application/json; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webp":"image/webp", ".woff2":"font/woff2", ".ico":"image/x-icon" };
+const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".json":"application/json; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webp":"image/webp", ".woff2":"font/woff2", ".ico":"image/x-icon", ".webmanifest":"application/manifest+json", ".wasm":"application/wasm", ".mp3":"audio/mpeg", ".ogg":"audio/ogg", ".wav":"audio/wav" };
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
-    const candidate = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
-    if (!candidate.startsWith(root + path.sep) && candidate !== root) return json(res, 403, { error: "Forbidden" });
+    const decodedPath = decodeURIComponent(url.pathname);
+    const staticRoot = decodedPath === "/robrowser" || decodedPath.startsWith("/robrowser/")
+      ? path.join(root, "robrowser")
+      : root;
+    const relativePath = staticRoot === root ? decodedPath : decodedPath.slice("/robrowser".length);
+    const candidate = path.resolve(staticRoot, `.${relativePath}`);
+    if (!candidate.startsWith(staticRoot + path.sep) && candidate !== staticRoot) return json(res, 403, { error: "Forbidden" });
     let file = candidate;
     try { if ((await stat(file)).isDirectory()) file = path.join(file, "index.html"); }
-    catch { file = path.join(root, "index.html"); }
+    catch {
+      if (staticRoot !== root) return json(res, 404, { error: "roBrowserLegacy build not found. Run npm run build:robrowser." });
+      file = path.join(root, "index.html");
+    }
     const content = await readFile(file);
-    res.writeHead(200, { "content-type": mime[path.extname(file)] || "application/octet-stream" });
+    res.writeHead(200, {
+      "content-type": mime[path.extname(file)] || "application/octet-stream",
+      "cache-control": staticRoot === root ? "no-cache" : "public, max-age=3600"
+    });
     res.end(content);
   } catch (error) {
     json(res, 500, { error: "Internal server error" });
