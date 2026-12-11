@@ -737,6 +737,7 @@ export class GameWorldServer {
     char.targetY = char.y;
     char.action = "idle";
     session.attackTargetId = null;
+    session.movePath = null;
 
     this._send(session.ws, {
       type: "map:enter",
@@ -821,6 +822,102 @@ export class GameWorldServer {
     });
   }
 
+
+  _findWalkablePath(mapInstance, startX, startY, targetX, targetY, maxExpanded = 80_000) {
+    const nav = mapInstance?.navigation;
+    if (!nav || !this._isWalkableMapCell(mapInstance, startX, startY) ||
+        !this._isWalkableMapCell(mapInstance, targetX, targetY)) return null;
+    const width = nav.width, height = nav.height;
+    const start = Math.floor(startY) * width + Math.floor(startX);
+    const goal = Math.floor(targetY) * width + Math.floor(targetX);
+    if (start === goal) return [{ x: targetX, y: targetY }];
+
+    const total = width * height;
+    const gScore = new Float32Array(total);
+    gScore.fill(Infinity);
+    const cameFrom = new Int32Array(total);
+    cameFrom.fill(-1);
+    const closed = new Uint8Array(total);
+    const open = [];
+    const heuristic = (x, y) => {
+      const dx = Math.abs(x - Math.floor(targetX));
+      const dy = Math.abs(y - Math.floor(targetY));
+      return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy);
+    };
+    const push = node => {
+      let i = open.length;
+      open.push(node);
+      while (i > 0) {
+        const parent = (i - 1) >> 1;
+        if (open[parent].f <= node.f) break;
+        open[i] = open[parent];
+        i = parent;
+      }
+      open[i] = node;
+    };
+    const pop = () => {
+      const first = open[0];
+      const last = open.pop();
+      if (open.length) {
+        let i = 0;
+        while (true) {
+          let child = i * 2 + 1;
+          if (child >= open.length) break;
+          if (child + 1 < open.length && open[child + 1].f < open[child].f) child++;
+          if (open[child].f >= last.f) break;
+          open[i] = open[child];
+          i = child;
+        }
+        open[i] = last;
+      }
+      return first;
+    };
+
+    const sx = start % width, sy = Math.floor(start / width);
+    gScore[start] = 0;
+    push({ index: start, f: heuristic(sx, sy) });
+    const directions = [
+      [-1, 0, 1], [1, 0, 1], [0, -1, 1], [0, 1, 1],
+      [-1, -1, Math.SQRT2], [1, -1, Math.SQRT2],
+      [-1, 1, Math.SQRT2], [1, 1, Math.SQRT2]
+    ];
+    let expanded = 0;
+    let found = false;
+    while (open.length && expanded < maxExpanded) {
+      const current = pop();
+      const index = current.index;
+      if (closed[index]) continue;
+      if (index === goal) { found = true; break; }
+      closed[index] = 1;
+      expanded++;
+      const x = index % width, y = Math.floor(index / width);
+      for (const [dx, dy, cost] of directions) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const next = ny * width + nx;
+        if (closed[next] || !this._isWalkableMapCell(mapInstance, nx, ny)) continue;
+        if (dx && dy &&
+            (!this._isWalkableMapCell(mapInstance, x + dx, y) ||
+             !this._isWalkableMapCell(mapInstance, x, y + dy))) continue;
+        const tentative = gScore[index] + cost;
+        if (tentative >= gScore[next]) continue;
+        cameFrom[next] = index;
+        gScore[next] = tentative;
+        push({ index: next, f: tentative + heuristic(nx, ny) });
+      }
+    }
+    if (!found) return null;
+    const indices = [];
+    for (let at = goal; at !== start && at >= 0; at = cameFrom[at]) {
+      indices.push(at);
+    }
+    if (indices.length === 0 || indices[indices.length - 1] !== cameFrom[goal] && cameFrom[goal] < 0) return null;
+    indices.reverse();
+    const path = indices.map(index => ({ x: (index % width) + 0.5, y: Math.floor(index / width) + 0.5 }));
+    path[path.length - 1] = { x: targetX, y: targetY };
+    return path;
+  }
+
   _handleMove(session, msg) {
     const char = session.char;
     if (!char || char.hp <= 0) return;
@@ -832,16 +929,15 @@ export class GameWorldServer {
       if (!nav) this._send(session.ws, { type: "toast", message: "กำลังโหลดข้อมูลเส้นทางของแผนที่ กรุณารอสักครู่" });
       return;
     }
-
-    // The server validates the destination against the registered GAT grid.
-    // Limit each click target to prevent client-side teleport requests.
     if (tx < 0 || ty < 0 || tx >= nav.width || ty >= nav.height ||
-        dist(char.x, char.y, tx, ty) > 40 ||
         !this._isWalkableMapCell(mapInst, tx, ty)) {
       return this._send(session.ws, { type: "toast", message: "ตำแหน่งนี้เดินไปไม่ได้" });
     }
-    char.targetX = tx;
-    char.targetY = ty;
+    const path = this._findWalkablePath(mapInst, char.x, char.y, tx, ty);
+    if (!path) return this._send(session.ws, { type: "toast", message: "ไม่พบเส้นทางเดินไปยังตำแหน่งนี้" });
+    session.movePath = path;
+    char.targetX = path[0].x;
+    char.targetY = path[0].y;
     session.attackTargetId = null;
   }
 
@@ -864,6 +960,7 @@ export class GameWorldServer {
     const mapInst = this.maps.get(char.map);
     const mob = mapInst?.monsters.get(msg.targetId);
     if (!mob || mob.deadUntil > Date.now()) return;
+    session.movePath = null;
     session.attackTargetId = mob.id;
   }
 
@@ -1158,6 +1255,7 @@ export class GameWorldServer {
     const drop = mapInst?.drops.get(msg.dropId);
     if (!drop) return;
     if (dist(char.x, char.y, drop.x, drop.y) > 6) {
+      session.movePath = null;
       char.targetX = drop.x;
       char.targetY = drop.y;
       return;
@@ -1657,6 +1755,21 @@ export class GameWorldServer {
             char.targetX = mob.x;
             char.targetY = mob.y;
           }
+        }
+      }
+
+      // Advance through server-computed GAT waypoints before moving toward the target.
+      if (session.movePath?.length) {
+        while (session.movePath.length && dist(char.x, char.y, session.movePath[0].x, session.movePath[0].y) <= 0.25) {
+          session.movePath.shift();
+        }
+        if (session.movePath.length) {
+          char.targetX = session.movePath[0].x;
+          char.targetY = session.movePath[0].y;
+        } else {
+          session.movePath = null;
+          char.targetX = char.x;
+          char.targetY = char.y;
         }
       }
 
