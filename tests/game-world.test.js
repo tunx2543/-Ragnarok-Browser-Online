@@ -243,3 +243,23 @@ test("GameWorldServer rejects local unauthenticated login in production and veri
     else process.env.GM_EMAILS = previousGmEmails;
   }
 });
+
+
+test("GameWorldServer relocates blocked map spawns to the nearest GAT-walkable cell", () => {
+  const world = new GameWorldServer({
+    authenticateToken: null, supabaseRequest: null, findRathenaAccount: null, getProfile: null,
+    isProduction: false
+  });
+  clearInterval(world.tickHandle);
+  try {
+    const map = world._ensureMap("test_walkability");
+    const bits = Buffer.alloc(Math.ceil(5 * 5 / 8));
+    const index = 2 * 5 + 3;
+    bits[index >> 3] |= 1 << (index & 7);
+    map.navigation = { width: 5, height: 5, walkable: bits };
+    assert.deepEqual(world._findNearestWalkableCell(map, 1, 1, 4), { x: 3, y: 2 });
+    assert.equal(world._findNearestWalkableCell(map, 1, 1, 1), null);
+  } finally {
+    clearInterval(world.tickHandle);
+  }
+});
