@@ -298,7 +298,8 @@ export class GameWorldServer {
         lastChatAt: 0,
         lastPersistAt: 0,
         persistInFlight: false,
-        activeNpcId: null
+        activeNpcId: null,
+        pendingPartyInvite: null
       };
       this.clients.set(ws, session);
       this._send(ws, {
@@ -413,6 +414,10 @@ export class GameWorldServer {
         return this._handlePartyCreate(session, msg);
       case "party:invite":
         return this._handlePartyInvite(session, msg);
+      case "party:accept":
+        return this._handlePartyAccept(session);
+      case "party:decline":
+        return this._handlePartyDecline(session);
       case "party:leave":
         return this._handlePartyLeave(session);
       case "mode:set":
@@ -879,13 +884,22 @@ export class GameWorldServer {
       return this._send(session.ws, { type: "toast", message: "Zeny ไม่เพียงพอ" });
     }
 
+    const derived = computeDerivedStats(char, this.mode);
+    const mapInst = this.maps.get(char.map);
+    const targetMob = mapInst?.monsters.get(msg.targetId || session.attackTargetId);
+    if (skill.type === "physical" || skill.type === "magic") {
+      if (!targetMob || targetMob.deadUntil > now) {
+        return this._send(session.ws, { type: "toast", message: "เลือกมอนสเตอร์เป็นเป้าหมายก่อนใช้สกิล" });
+      }
+      if (dist(char.x, char.y, targetMob.x, targetMob.y) > skill.range + 2) {
+        return this._send(session.ws, { type: "toast", message: "เป้าหมายอยู่ไกลเกินระยะสกิล" });
+      }
+    }
+
     char.sp -= skill.sp;
     if (skill.zenyCost) char.zeny -= skill.zenyCost;
     session.skillCooldowns.set(skill.id, now + skill.cooldownMs);
     char.action = skill.type === "magic" ? "cast" : "attack";
-
-    const derived = computeDerivedStats(char, this.mode);
-    const mapInst = this.maps.get(char.map);
 
     if (skill.type === "heal") {
       const amount = Math.floor((skill.power || 40) + char.stats.int * 3 + char.baseLv * 4);
@@ -914,8 +928,7 @@ export class GameWorldServer {
       return;
     }
 
-    // Offensive skill
-    const targetMob = mapInst?.monsters.get(msg.targetId || session.attackTargetId);
+    // Offensive skill: target range was validated before consuming SP/Zeny.
     const center = targetMob || char;
     const hitMobs = [];
     if (skill.aoe) {
@@ -1349,9 +1362,9 @@ export class GameWorldServer {
 
     if (channel === "global") {
       this._broadcastAll(packet);
-    } else if (channel === "party" && char.partyId) {
-      const party = this.parties.get(char.partyId);
-      if (!party) return;
+    } else if (channel === "party") {
+      const party = char.partyId ? this.parties.get(char.partyId) : null;
+      if (!party) return this._send(session.ws, { type: "toast", message: "คุณยังไม่ได้อยู่ในปาร์ตี้" });
       for (const [ws, s] of this.clients) {
         if (s.char && party.memberIds.has(s.char.id)) this._send(ws, packet);
       }
@@ -1498,12 +1511,53 @@ export class GameWorldServer {
     if (!char || !char.partyId) return;
     const party = this.parties.get(char.partyId);
     if (!party) return;
+    if (party.leaderId !== char.id) {
+      return this._send(session.ws, { type: "toast", message: "เฉพาะหัวหน้าปาร์ตี้เท่านั้นที่เชิญสมาชิกได้" });
+    }
+    if (party.memberIds.size >= 12) return this._send(session.ws, { type: "toast", message: "ปาร์ตี้เต็มแล้ว (สูงสุด 12 คน)" });
     const targetName = String(msg.targetName || "").trim().toLowerCase();
     const targetSess = [...this.clients.values()].find(s => s.char?.name.toLowerCase() === targetName);
     if (!targetSess) return this._send(session.ws, { type: "toast", message: "ไม่พบผู้เล่นออนไลน์ชื่อนี้" });
-    targetSess.char.partyId = party.id;
-    party.memberIds.add(targetSess.char.id);
+    if (targetSess.char.partyId) return this._send(session.ws, { type: "toast", message: "ผู้เล่นนี้อยู่ในปาร์ตี้แล้ว" });
+    targetSess.pendingPartyInvite = { partyId: party.id, inviterId: char.id, expiresAt: Date.now() + 30_000 };
+    this._send(targetSess.ws, {
+      type: "party:invite",
+      party: { id: party.id, name: party.name },
+      inviter: { id: char.id, name: char.name },
+      expiresAt: targetSess.pendingPartyInvite.expiresAt
+    });
+    this._send(session.ws, { type: "toast", message: "ส่งคำเชิญเข้าปาร์ตี้แล้ว" });
+  }
+
+  _handlePartyAccept(session) {
+    const char = session.char;
+    const invite = session.pendingPartyInvite;
+    if (!char || !invite || invite.expiresAt < Date.now()) {
+      session.pendingPartyInvite = null;
+      return this._send(session.ws, { type: "toast", message: "คำเชิญหมดอายุหรือไม่มีคำเชิญค้างอยู่" });
+    }
+    if (char.partyId) {
+      session.pendingPartyInvite = null;
+      return this._send(session.ws, { type: "toast", message: "คุณอยู่ในปาร์ตี้แล้ว" });
+    }
+    const party = this.parties.get(invite.partyId);
+    if (!party || party.memberIds.size >= 12) {
+      session.pendingPartyInvite = null;
+      return this._send(session.ws, { type: "toast", message: "ปาร์ตี้ไม่มีอยู่แล้วหรือเต็มแล้ว" });
+    }
+    session.pendingPartyInvite = null;
+    char.partyId = party.id;
+    party.memberIds.add(char.id);
     this._syncParty(party);
+    this._send(session.ws, { type: "toast", message: "เข้าร่วมปาร์ตี้แล้ว" });
+  }
+
+  _handlePartyDecline(session) {
+    const invite = session.pendingPartyInvite;
+    session.pendingPartyInvite = null;
+    if (!invite) return;
+    const inviter = [...this.clients.values()].find(s => s.char?.id === invite.inviterId);
+    if (inviter) this._send(inviter.ws, { type: "toast", message: (session.char?.name || "ผู้เล่น") + " ปฏิเสธคำเชิญปาร์ตี้" });
   }
 
   _handlePartyLeave(session) {
