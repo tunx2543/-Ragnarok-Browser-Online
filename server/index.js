@@ -128,6 +128,8 @@ async function api(req, res, url) {
       productionMode: isProduction,
       localAuthAllowed: !isProduction && !(supabaseUrl && publishableKey),
       supabaseConfigured,
+      supabaseAuthConfigured: Boolean(supabaseUrl && publishableKey),
+      characterPersistenceConfigured: Boolean(supabaseUrl && publishableKey),
       rathenaCredentialsPresent: isRathenaConfigured(),
       tigrisConfigured: tigrisCfg.configured,
       tigrisBucket: tigrisCfg.bucket,
