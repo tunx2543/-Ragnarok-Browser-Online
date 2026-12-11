@@ -78,6 +78,17 @@ test("GameWorldServer assigns gmLevel 0 to regular local players, enforces produ
     assert.equal(enterMsg.map, "prontera");
     assert.ok(stateMsg.entities.some(e => e.id === charId && e.isLocal));
 
+    // Register the map's GAT navigation before testing server-authoritative movement.
+    const navigationReadyP = nextMsg(playerWs, m => m.type === "map:navigation:ready");
+    playerWs.send(JSON.stringify({
+      type: "map:navigation",
+      map: "prontera",
+      width: 400,
+      height: 400,
+      walkable: fullWalkability(400, 400)
+    }));
+    await navigationReadyP;
+
     // 4. Move and turn character direction
     const moveUpsertP = nextMsg(playerWs, m => m.type === "entity:upsert" && m.entity?.id === charId && m.entity?.x > 156);
     playerWs.send(JSON.stringify({ type: "move", x: 158, y: 185 }));
