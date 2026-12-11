@@ -14,6 +14,7 @@ import { GameWorldServer } from "./game-world.js";
 import { getTigrisConfig, TigrisMultipartService } from "./tigris-s3.js";
 import { createTigrisRouter } from "./tigris-routes.js";
 import { BgmArchive } from "./bgm-archive.js";
+import { checkTigrisGrfArchives } from "./robrowser-grf-check.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -33,6 +34,7 @@ const bgmTigrisConfig = getTigrisConfig({
   AWS_ACCESS_KEY_ID: "",
   AWS_SECRET_ACCESS_KEY: ""
 });
+const grfTigris = new TigrisMultipartService({ config: getTigrisConfig() });
 const bgmTigris = new TigrisMultipartService({ config: bgmTigrisConfig });
 const bgmArchive = new BgmArchive(bgmTigris);
 async function probeBgmStorage() {
@@ -120,6 +122,22 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 async function api(req, res, url) {
+  if (url.pathname === "/api/robrowser/grf-check" && req.method === "GET") {
+    const auth = await authenticate(req);
+    if (!auth?.user) return json(res, 401, { error: "กรุณาเข้าสู่ระบบก่อนตรวจสอบไฟล์เกม" });
+    if (!grfTigris.config.configured) {
+      return json(res, 503, { error: "ยังไม่ได้ตั้งค่า Tigris GRF bucket", configured: false });
+    }
+    try {
+      const result = await checkTigrisGrfArchives(grfTigris);
+      return json(res, 200, result);
+    } catch (error) {
+      return json(res, error.status || 502, {
+        error: "ตรวจสอบ GRF จาก Tigris ไม่สำเร็จ",
+        code: error?.name || "StorageError"
+      });
+    }
+  }
   if (url.pathname === "/api/bgm/manifest" && req.method === "GET") {
     try {
       const manifest = await bgmArchive.getManifest();
