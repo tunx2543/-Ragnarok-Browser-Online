@@ -343,11 +343,11 @@ async function loadPersistentAssetLibrary() {
   try {
     const archives = await fetchTigrisObjects("");
     const grfObjects = archives
-      .filter(item => /(?:^|\\/)data\\.grf$/i.test(item.key) ||
-        /(?:^|\\/)official_data\\.grf$/i.test(item.key) ||
-        /\\.(grf|gpf)$/i.test(item.key))
+      .filter(item => /(?:^|\/)data\.grf$/i.test(item.key) ||
+        /(?:^|\/)official_data\.grf$/i.test(item.key) ||
+        /\.(grf|gpf)$/i.test(item.key))
       .sort((a, b) => {
-        const priority = key => /official_data\\.grf$/i.test(key) ? 0 : /data\\.grf$/i.test(key) ? 2 : 1;
+        const priority = key => /official_data\.grf$/i.test(key) ? 0 : /data\.grf$/i.test(key) ? 2 : 1;
         return priority(a.key) - priority(b.key) || a.key.localeCompare(b.key);
       });
 
