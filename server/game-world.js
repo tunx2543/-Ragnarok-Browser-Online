@@ -74,11 +74,8 @@ export class GameWorldServer {
       defaultSpawn: { x: 150, y: 150 },
       warps: [{ x: 150, y: 140, radius: 5, toMap: "prontera", toX: 156, toY: 184, label: "กลับ → Prontera" }],
       npcs: [{ id: `npc_kafra_${key}`, name: "Kafra Employee", sprite: "4_f_kafra1", x: 154, y: 154, dir: 0, kind: "kafra" }],
-      spawns: [
-        { mob: "poring", count: 8, area: [100, 200, 100, 200] },
-        { mob: "lunatic", count: 5, area: [100, 200, 100, 200] },
-        { mob: "poporing", count: 3, area: [110, 190, 110, 190] }
-      ]
+      // Unknown maps must never receive generic monsters automatically.
+      spawns: []
     };
 
     const instance = {
@@ -90,8 +87,11 @@ export class GameWorldServer {
       drops: new Map()
     };
 
-    for (const sp of cfg.spawns || []) {
-      for (let i = 0; i < sp.count; i++) {
+    // Town maps are safe zones: ignore spawn rules even if a config is accidentally populated.
+    const spawnRules = cfg.town === true ? [] : (Array.isArray(cfg.spawns) ? cfg.spawns : []);
+    for (const sp of spawnRules) {
+      const count = clamp(Math.floor(Number(sp.count) || 0), 0, 500);
+      for (let i = 0; i < count; i++) {
         this._spawnMonster(instance, sp.mob, sp.area);
       }
     }
@@ -101,6 +101,8 @@ export class GameWorldServer {
   }
 
   _spawnMonster(mapInstance, mobKey, area = [110, 190, 110, 190], exactPos = null) {
+    // Enforce safe zones for both configured spawns and GM @spawn commands.
+    if (!mapInstance || mapInstance.config?.town === true) return null;
     const tpl = RO_MONSTERS[mobKey];
     if (!tpl) return null;
     const [x0, x1, y0, y1] = area;
@@ -1291,6 +1293,7 @@ export class GameWorldServer {
       const count = clamp(Number(args[1]) || 1, 1, 20);
       const mapInst = this.maps.get(char.map);
       if (!RO_MONSTERS[key]) return this._send(session.ws, { type: "toast", message: "มอนสเตอร์: " + Object.keys(RO_MONSTERS).join(", ") });
+      if (mapInst?.config?.town === true) return this._send(session.ws, { type: "toast", message: "ไม่สามารถเรียกมอนสเตอร์ในเขตเมืองหรือ Safe Zone ได้" });
       for (let i = 0; i < count; i++) {
         const mob = this._spawnMonster(mapInst, key, [char.x - 10, char.x + 10, char.y - 10, char.y + 10]);
         this._broadcastToMap(char.map, {
