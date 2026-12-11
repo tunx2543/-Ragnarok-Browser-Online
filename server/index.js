@@ -153,7 +153,8 @@ async function readBody(req) {
 }
 async function api(req, res, url) {
   if (url.pathname === "/api/health" && req.method === "GET") {
-    const supabaseConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
+    const supabaseConfigured = Boolean(supabaseUrl && publishableKey);
+    const supabaseAdminConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
     const tigrisCfg = getTigrisConfig();
     const bgmStorage = await probeBgmStorage();
     return json(res, 200, {
@@ -162,6 +163,7 @@ async function api(req, res, url) {
       productionMode: isProduction,
       localAuthAllowed: !isProduction && !(supabaseUrl && publishableKey),
       supabaseConfigured,
+      supabaseAdminConfigured,
       supabaseAuthConfigured: Boolean(supabaseUrl && publishableKey),
       characterPersistenceConfigured: Boolean(supabaseUrl && publishableKey),
       rathenaCredentialsPresent: isRathenaConfigured(),
