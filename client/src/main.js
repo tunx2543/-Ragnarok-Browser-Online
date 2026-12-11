@@ -702,9 +702,17 @@ ws.on("map:enter", async msg => {
   gameView.hidden = false;
   loadingMask.hidden = false;
   try {
-    await engine.loadMap(msg.map, progressText => {
+    const mapNavigation = await engine.loadMap(msg.map, progressText => {
       loadingText.textContent = progressText;
     });
+    if (mapNavigation?.walkable) {
+      ws.send("map:navigation", {
+        map: mapNavigation.mapName,
+        width: mapNavigation.width,
+        height: mapNavigation.height,
+        walkable: mapNavigation.walkable
+      });
+    }
     hud.onMapEnter(msg);
     if (pendingMapState && pendingMapState.map === msg.map) {
       hud.onMapState(pendingMapState);
