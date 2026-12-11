@@ -754,6 +754,7 @@ ws.on("char:update", msg => hud?.updateChar(msg.char));
 ws.on("combat:event", msg => hud?.onCombatEvent(msg));
 ws.on("npc:dialog", msg => hud?.onNpcDialog(msg));
 ws.on("party:update", msg => hud?.onPartyUpdate(msg.party));
+ws.on("party:invite", msg => hud?.onPartyInvite(msg));
 ws.on("chat:message", msg => hud?.onChatMessage(msg));
 ws.on("gm:announce", msg => hud?.showAnnouncement(msg.text, msg.sender));
 ws.on("mode:changed", msg => hud?.onModeChanged(msg.mode, msg.by));
