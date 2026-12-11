@@ -117,7 +117,9 @@ export class GrfVirtualFileSystem {
   async mountRemoteGrf(key, size, onProgress) {
     const cleanKey = String(key || "");
     const fileSize = Number(size);
-    if (!cleanKey.startsWith("archives/") || !Number.isSafeInteger(fileSize) || fileSize < 46) {
+    const allowedRootArchive = cleanKey === "data.grf" || cleanKey === "official_data.grf";
+    if ((!allowedRootArchive && !(cleanKey.startsWith("archives/") && /\.(grf|gpf)$/i.test(cleanKey))) ||
+        !Number.isSafeInteger(fileSize) || fileSize < 46) {
       throw new Error("Tigris GRF object key หรือขนาดไฟล์ไม่ถูกต้อง");
     }
     const cacheKey = `tigris-grf:${cleanKey}`;
