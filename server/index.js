@@ -213,7 +213,19 @@ async function api(req, res, url) {
             other: {
               user_id: otherId,
               display_name: profileById.get(otherId)?.display_name || "ผู้เล่น",
-              ...(presenceById.get(otherId) || { presence_state: "offline", character_name: null, map_name: null, last_seen_at: null })
+              ...(() => {
+                const current = presenceById.get(otherId);
+                if (!current) return { presence_state: "offline", character_name: null, map_name: null, last_seen_at: null };
+                const lastSeen = Date.parse(current.last_seen_at || "");
+                const fresh = Number.isFinite(lastSeen) && Date.now() - lastSeen <= 90_000;
+                const online = fresh && current.presence_state === "online";
+                return {
+                  ...current,
+                  presence_state: online ? "online" : fresh && current.presence_state === "selecting_character" ? "selecting_character" : "offline",
+                  character_name: online ? current.character_name : null,
+                  map_name: online ? current.map_name : null
+                };
+              })()
             }
           };
         });
