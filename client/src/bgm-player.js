@@ -1,21 +1,4 @@
-const MAP_ALIASES = {
-  prontera: ["prontera", "prt"],
-  geffen: ["geffen", "gef"],
-  payon: ["payon", "pay"],
-  morocc: ["morocc", "moc"],
-  izlude: ["izlude", "izl"],
-  aldebaran: ["aldebaran", "alde"],
-  alberta: ["alberta", "alb"],
-  comodo: ["comodo", "cmd"],
-  yuno: ["yuno", "juperos"],
-  einbroch: ["einbroch", "ein"],
-  lighthalzen: ["lighthalzen", "lhz"],
-  hugel: ["hugel", "hu"]
-};
-
-function normalize(value) {
-  return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-}
+import { matchMapBgm, parseMp3NameTable } from "./ro-resource-mapper.js";
 
 export class BgmPlayer {
   constructor() {
@@ -26,6 +9,9 @@ export class BgmPlayer {
     this.currentMap = "";
     this.currentTrack = "";
     this.ready = false;
+    this.mapBgmTable = new Map();
+    this.mapTableProvider = null;
+    this.mapTableLoaded = false;
     this.buildUi();
     this.loadManifest();
   }
@@ -100,29 +86,45 @@ export class BgmPlayer {
     }
   }
 
-  tryMapMatch(mapName) {
+  setMapTableProvider(provider) {
+    this.mapTableProvider = typeof provider === "function" ? provider : null;
+    this.mapTableLoaded = false;
+  }
+
+  async tryMapMatch(mapName) {
     if (!this.ready || !mapName) return false;
-    const map = normalize(mapName).replace(/\d+$/, "");
-    const aliases = MAP_ALIASES[map] || [map];
-    const match = this.tracks.find(track => {
-      const file = normalize(track.name.split("/").pop().replace(/\.[^.]+$/, ""));
-      return aliases.some(alias => alias && (file === normalize(alias) || file.includes(normalize(alias))));
-    });
-    if (!match) {
+    const result = matchMapBgm(mapName, this.mapBgmTable, this.tracks);
+    if (result.status !== "matched") {
       this.audio.pause();
-      this.status.textContent = `${mapName}: ยังไม่ได้จับคู่ไฟล์เพลง`;
+      this.status.textContent = result.status === "missing-track"
+        ? `${mapName}: มีรายการใน mp3nametable.txt แต่ไม่พบไฟล์ใน BGM archive`
+        : result.status === "ambiguous"
+          ? `${mapName}: พบไฟล์เพลงชื่อซ้ำ ต้องตรวจสอบคลัง BGM`
+          : `${mapName}: ไม่พบข้อมูลจับคู่ใน mp3nametable.txt`;
       this.toggle.textContent = "เล่น";
       return false;
     }
-    this.currentTrack = match.name;
-    this.select.value = match.name;
-    this.playSelected();
+    this.currentTrack = result.track.name;
+    this.select.value = result.track.name;
+    await this.playSelected();
     return true;
   }
 
-  startForMap(mapName) {
+  async startForMap(mapName) {
     this.currentMap = String(mapName || "");
-    if (this.ready) this.tryMapMatch(this.currentMap);
+    if (!this.mapTableLoaded && this.mapTableProvider) {
+      this.mapTableLoaded = true;
+      try {
+        const bytes = await this.mapTableProvider();
+        if (bytes) {
+          const source = typeof bytes === "string" ? bytes : new TextDecoder("euc-kr").decode(bytes);
+          this.mapBgmTable = parseMp3NameTable(source);
+        }
+      } catch (error) {
+        this.status.textContent = "อ่าน mp3nametable.txt ไม่สำเร็จ: " + (error?.message || "unknown error");
+      }
+    }
+    if (this.ready) await this.tryMapMatch(this.currentMap);
   }
 
   async playSelected() {

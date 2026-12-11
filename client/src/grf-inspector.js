@@ -2,6 +2,7 @@ import { decodeGat, decodeGnd, decodeImageAsset, decodeRsw, renderGatPreview, re
 import { decodeRsm, renderRsmWireframe } from "./ro-model-assets.js";
 import { decodeAct, decodeSpr, sprSpriteCanvas } from "./ro-sprite-assets.js";
 import { normalizeGrfPath } from "./grf-reader.js";
+import { RoResourceMapper } from "./ro-resource-mapper.js";
 import {
   GM_EMAIL,
   fetchRoAssetManifest,
@@ -392,12 +393,12 @@ function renderActPreview(host, act, spr) {
  */
 export function renderGrfInspector(container, vfs, { onPickGrf } = {}) {
   if (!container) return;
-  if (!vfs.hasLocalGrf) {
+  if (!vfs.mounted) {
     container.replaceChildren();
     const note = document.createElement("div");
     note.className = "ro-empty-note";
     note.innerHTML =
-      "<strong>ยังไม่ได้เลือกไฟล์ GRF จากเครื่อง</strong><br />เลือก <code>data.grf</code> และ/หรือ <code>official_data.grf</code> ผ่าน File API เพื่ออ่าน Index แบบแบ่งช่วง (Blob.slice) และเปรียบเทียบกับ Supabase";
+      "<strong>ยังไม่ได้เชื่อมต่อ GRF</strong><br />เลือกไฟล์ GRF จากเครื่อง หรือเชื่อมต่อ GRF ที่เก็บไว้ใน Tigris ก่อนตรวจสอบ Resource Mapping";
     if (typeof onPickGrf === "function") {
       const pickBtn = document.createElement("button");
       pickBtn.type = "button";
@@ -412,12 +413,14 @@ export function renderGrfInspector(container, vfs, { onPickGrf } = {}) {
   }
 
   container.replaceChildren();
-  const localData = vfs.getLocalEntries();
-  const localNames = vfs.localArchives.map(a => a.file?.name || "archive.grf").join(", ");
+  const localData = { ...vfs.getLocalEntries(), entries: [...vfs.pathMap.values()], uniqueCount: vfs.totalEntries, rawFileCount: vfs.totalEntries };
+  const mapper = new RoResourceMapper(vfs);
+  const mappingReport = mapper.inspect();
+  const localNames = vfs.archives.map(a => a.file?.name || a.key || "remote-grf").join(", ");
 
   const summary = document.createElement("p");
   summary.className = "grf-summary";
-  summary.textContent = `Mounted ${vfs.localArchives.length} GRF (${localNames}) · ${localData.uniqueCount.toLocaleString()} ไฟล์ไม่ซ้ำ (จาก ${localData.rawFileCount.toLocaleString()} รายการใน Index) · อ่านแบบ Blob.slice()`;
+  summary.textContent = `Mounted ${vfs.archives.length} GRF (${localNames}) · ${localData.uniqueCount.toLocaleString()} ไฟล์ใน VFS Index · Local/Remote byte-range`;
 
   // 4-metric comparison grid (Total / Existing / Missing / Changed)
   const statsGrid = document.createElement("div");
@@ -903,6 +906,17 @@ export function renderGrfInspector(container, vfs, { onPickGrf } = {}) {
   extSelect.addEventListener("change", updateDownloadButton);
   includeChangedCheck.addEventListener("change", renderList);
 
-  container.append(summary, statsGrid, search, quick, statusFilters, batchControls, progressWrap, inventoryStatus, list);
+  const mappingSummary = document.createElement("section");
+  mappingSummary.className = "ro-empty-note";
+  const mappingTitle = document.createElement("strong");
+  mappingTitle.textContent = "Resource Mapping · ตรวจจาก Index ของ GRF จริง";
+  const mappingStats = document.createElement("p");
+  mappingStats.textContent =
+    `แผนที่พบ ${mappingReport.maps.discovered} (ครบ RSW/GND/GAT ${mappingReport.maps.complete}, ไม่ครบ ${mappingReport.maps.incomplete}) · SPR ${mappingReport.counts.spr} · ACT ${mappingReport.counts.act} · เสียง ${mappingReport.counts.audio}`;
+  const mappingPolicy = document.createElement("small");
+  mappingPolicy.textContent = "จับคู่ด้วย Virtual Path แบบตรงกันเท่านั้น · ไม่สุ่มใช้ภาพแทน · ไม่จับคู่จากชื่อไฟล์ซ้ำต่างโฟลเดอร์";
+  mappingSummary.append(mappingTitle, mappingStats, mappingPolicy);
+
+  container.append(summary, mappingSummary, statsGrid, search, quick, statusFilters, batchControls, progressWrap, inventoryStatus, list);
   refreshSupabaseComparison();
 }

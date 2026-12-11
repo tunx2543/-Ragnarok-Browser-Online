@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { decodeGat, decodeGnd, decodeImageAsset, decodeRsw } from "./ro-map-assets.js";
 import { decodeRsm } from "./ro-model-assets.js";
 import { buildSprTextureAtlas, decodeAct, decodeSpr } from "./ro-sprite-assets.js";
+import { RoResourceMapper } from "./ro-resource-mapper.js";
 
 // Classic Ragnarok Online GRF sprite/texture path mappings (Korean CP949-decoded names)
 const JOB_SPRITE_KO = {
@@ -23,6 +24,7 @@ const JOB_SPRITE_KO = {
 export class RoAssetLoader {
   constructor(vfs, maxAnisotropy = 4) {
     this.vfs = vfs;
+    this.resourceMapper = new RoResourceMapper(vfs);
     this.maxAnisotropy = maxAnisotropy;
     this.textureCache = new Map(); // path -> THREE.Texture
     this.spriteCache = new Map(); // basePath -> { spr, act, atlas, texture }
@@ -140,31 +142,29 @@ export class RoAssetLoader {
     return { body, head };
   }
 
-  async loadMonsterSprite(spriteName) {
-    const slug = String(spriteName || "").toLowerCase();
-    return this.loadSprAct([
-      `data/sprite/몬스터/${slug}`,
-      `data/sprite/monster/${slug}`,
-      `data/sprite/${slug}`
-    ]).catch(() => null);
+  async loadMonsterSprite(spriteNameOrRecord) {
+    const spriteName = typeof spriteNameOrRecord === "object" && spriteNameOrRecord
+      ? (spriteNameOrRecord.SpriteName || spriteNameOrRecord.spriteName || spriteNameOrRecord.sprite_name || spriteNameOrRecord.sprite || "")
+      : spriteNameOrRecord;
+    const match = this.resourceMapper.resolveSprite({ resourceName: spriteName, type: "monster" });
+    if (match.status !== "matched") return null;
+    return this.loadSprAct([match.sprPath.replace(/\\.spr$/i, "")]).catch(() => null);
   }
 
   async loadNpcSprite(spriteName) {
-    const slug = String(spriteName || "").toLowerCase();
-    return this.loadSprAct([
-      `data/sprite/npc/${slug}`,
-      `data/sprite/몬스터/${slug}`,
-      `data/sprite/${slug}`
-    ]).catch(() => null);
+    const match = this.resourceMapper.resolveSprite({ resourceName: spriteName, type: "npc" });
+    if (match.status !== "matched") return null;
+    return this.loadSprAct([match.sprPath.replace(/\\.spr$/i, "")]).catch(() => null);
   }
 
   async loadItemDropSprite(resourceName) {
-    const slug = String(resourceName || "").toLowerCase();
-    return this.loadSprAct([
-      `data/sprite/아이템/${slug}`,
-      `data/sprite/item/${slug}`,
-      `data/sprite/아이템/apple`
-    ]).catch(() => null);
+    const match = this.resourceMapper.resolveSprite({ resourceName, type: "item" });
+    if (match.status !== "matched") return null;
+    return this.loadSprAct([match.sprPath.replace(/\\.spr$/i, "")]).catch(() => null);
+  }
+
+  inspectResourceMappings() {
+    return this.resourceMapper.inspect();
   }
 
   async loadItemIconUrl(resourceName) {
