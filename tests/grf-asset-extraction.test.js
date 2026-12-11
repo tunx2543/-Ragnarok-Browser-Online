@@ -280,7 +280,8 @@ test("fetchRoAssetManifest paginates past 1,000 rows and importRoAssetZips is re
 
   const mockSupabase = {
     auth: {
-      getUser: async () => ({ data: { user: { id: "gm-1", email: GM_EMAIL } }, error: null })
+      getUser: async () => ({ data: { user: { id: "gm-1", email: GM_EMAIL } }, error: null }),
+      getSession: async () => ({ data: { session: { access_token: "mock-gm-access-token" } }, error: null })
     },
     storage: {
       from: () => ({
