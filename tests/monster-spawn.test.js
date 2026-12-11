@@ -78,7 +78,7 @@ test("prt_fild08 uses the official Pre-Renewal monster population and map-wide w
 });
 
 
-test("server validates movement destinations against GAT and blocks wall crossing", () => {
+test("server validates GAT destinations and routes around blocked cells", () => {
   const world = new GameWorldServer({
     authenticateToken: async () => null,
     supabaseRequest: null,
@@ -90,28 +90,28 @@ test("server validates movement destinations against GAT and blocks wall crossin
   const ws = { readyState: 1, send: raw => sent.push(JSON.parse(raw)) };
   try {
     const map = world.maps.get("prt_fild08");
-    map.navigation = makeGrid(8, 8, [[1, 1], [2, 1], [3, 1], [1, 2]]);
+    map.navigation = makeGrid(8, 8, [[1, 2], [1, 1], [2, 1], [3, 1], [3, 2]]);
     const char = {
       id: "move_test", name: "Walker", job: "novice", sex: "M", hairId: 1,
       baseLv: 1, hp: 50, maxHp: 50, sp: 20, maxSp: 20,
       stats: { str: 1, agi: 1, vit: 1, int: 1, dex: 1, luk: 1 },
       equipment: {}, inventory: [], zeny: 0, map: "prt_fild08",
-      x: 1.2, y: 1.2, targetX: 1.2, targetY: 1.2, dir: 0, action: "idle"
+      x: 1.2, y: 2.2, targetX: 1.2, targetY: 2.2, dir: 0, action: "idle"
     };
-    const session = { ws, char, attackTargetId: null, account: null };
-    world._handleMove(session, { x: 4, y: 1 });
+    const session = { ws, char, attackTargetId: null, account: null, movePath: null };
+    world._handleMove(session, { x: 4, y: 2 });
     assert.equal(char.targetX, 1.2, "blocked destination must be rejected");
     assert.ok(sent.some(m => m.type === "toast" && /เดินไปไม่ได้/.test(m.message)));
 
-    world._handleMove(session, { x: 3, y: 1 });
-    assert.equal(char.targetX, 3, "walkable destination should be accepted");
+    world._handleMove(session, { x: 3, y: 2 });
+    assert.equal(session.movePath.length, 3, "A* should find a route around the blocked middle tile");
+    assert.ok(session.movePath.some(point => point.y < 2), "route should step around the obstacle");
+    for (const point of session.movePath) {
+      assert.ok(world._isWalkableMapCell(map, point.x, point.y), "every waypoint must be walkable");
+    }
 
-    char.targetX = 3;
-    char.targetY = 1;
-    const startX = char.x;
-    for (let i = 0; i < 20; i++) world._tick(0.1);
-    assert.ok(char.x < 2, "movement must stop before the blocked GAT cell");
-    assert.ok(char.x > startX, "character should move along walkable cells before the wall");
+    for (let i = 0; i < 30; i++) world._tick(0.1);
+    assert.ok(Math.hypot(char.x - 3, char.y - 2) < 0.5, "character should reach the destination by the safe route");
   } finally {
     world.close();
   }
