@@ -162,3 +162,75 @@ test("NPC services and warp portals require proximity and matching NPC service",
     world.close();
   }
 });
+
+
+test("party invitations require acceptance and leadership transfers when leader leaves", () => {
+  const world = new GameWorldServer({
+    authenticateToken: async () => null,
+    supabaseRequest: null,
+    findRathenaAccount: null,
+    getProfile: null,
+    isProduction: false
+  });
+  const sentLeader = [], sentMember = [];
+  const leaderWs = { readyState: 1, send: raw => sentLeader.push(JSON.parse(raw)) };
+  const memberWs = { readyState: 1, send: raw => sentMember.push(JSON.parse(raw)) };
+  const leader = { id: "party_leader", name: "Leader", map: "prontera", partyId: null };
+  const member = { id: "party_member", name: "Member", map: "prontera", partyId: null };
+  const leaderSession = { ws: leaderWs, char: leader, account: null };
+  const memberSession = { ws: memberWs, char: member, account: null, pendingPartyInvite: null };
+  world.clients.set(leaderWs, leaderSession);
+  world.clients.set(memberWs, memberSession);
+  try {
+    world._handlePartyCreate(leaderSession, { name: "Test Party" });
+    const party = world.parties.get(leader.partyId);
+    world._handlePartyInvite(leaderSession, { targetName: "Member" });
+    assert.equal(member.partyId, null, "inviting must not silently add a player");
+    assert.equal(memberSession.pendingPartyInvite.partyId, party.id);
+    assert.ok(sentMember.some(m => m.type === "party:invite"));
+
+    world._handlePartyAccept(memberSession);
+    assert.equal(member.partyId, party.id);
+    assert.equal(party.memberIds.size, 2);
+
+    world._handlePartyLeave(leaderSession);
+    assert.equal(leader.partyId, null);
+    assert.equal(party.leaderId, member.id, "remaining member should become party leader");
+    assert.equal(party.memberIds.has(member.id), true);
+  } finally {
+    world.close();
+  }
+});
+
+test("out-of-range offensive skills do not consume SP or Zeny", () => {
+  const world = new GameWorldServer({
+    authenticateToken: async () => null,
+    supabaseRequest: null,
+    findRathenaAccount: null,
+    getProfile: null,
+    isProduction: false
+  });
+  const sent = [];
+  const ws = { readyState: 1, send: raw => sent.push(JSON.parse(raw)) };
+  try {
+    const map = world.maps.get("prt_fild08");
+    map.navigation = makeGrid(64, 64, Array.from({ length: 64 * 64 }, (_, i) => [i % 64, Math.floor(i / 64)]));
+    const mob = world._spawnMonster(map, "poring", null, { x: 50, y: 50 });
+    const char = {
+      id: "skill_test", name: "Swordsman", job: "swordsman", jobLv: 10, baseLv: 10,
+      hp: 100, maxHp: 100, sp: 100, maxSp: 100, zeny: 500,
+      stats: { str: 10, agi: 5, vit: 5, int: 1, dex: 5, luk: 1 },
+      equipment: {}, inventory: [], map: "prt_fild08", x: 1, y: 1,
+      targetX: 1, targetY: 1, dir: 0, action: "idle", gmLevel: 0
+    };
+    const session = { ws, char, account: null, skillCooldowns: new Map(), attackTargetId: null };
+    const hpBefore = mob.hp;
+    world._handleSkillUse(session, { skillId: "bash", targetId: mob.id });
+    assert.equal(char.sp, 100, "invalid range must not consume SP");
+    assert.equal(char.zeny, 500);
+    assert.equal(mob.hp, hpBefore);
+    assert.ok(sent.some(m => m.type === "toast" && /ไกลเกินระยะ/.test(m.message)));
+  } finally {
+    world.close();
+  }
+});
