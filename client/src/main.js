@@ -1,4 +1,5 @@
 import "./style.css";
+import { BgmPlayer } from "./bgm-player.js";
 import { supabase, supabaseReady } from "./supabase.js";
 import { GrfVirtualFileSystem } from "./grf-vfs.js";
 import { RoAssetLoader } from "./ro-asset-loader.js";
@@ -16,6 +17,7 @@ import {
 } from "./grf-cache.js";
 
 const app = document.querySelector("#app");
+const bgmPlayer = new BgmPlayer();
 app.innerHTML = `
   <div id="lobby-view" class="shell">
     <header class="topbar">
@@ -714,6 +716,7 @@ ws.on("map:enter", async msg => {
       });
     }
     hud.onMapEnter(msg);
+    bgmPlayer.startForMap(msg.map);
     if (pendingMapState && pendingMapState.map === msg.map) {
       hud.onMapState(pendingMapState);
       pendingMapState = null;
