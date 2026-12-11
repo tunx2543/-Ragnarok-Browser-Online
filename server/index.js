@@ -13,6 +13,7 @@ import {
 import { GameWorldServer } from "./game-world.js";
 import { getTigrisConfig, TigrisMultipartService } from "./tigris-s3.js";
 import { createTigrisRouter } from "./tigris-routes.js";
+import { BgmArchive } from "./bgm-archive.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -33,6 +34,7 @@ const bgmTigrisConfig = getTigrisConfig({
   AWS_SECRET_ACCESS_KEY: ""
 });
 const bgmTigris = new TigrisMultipartService({ config: bgmTigrisConfig });
+const bgmArchive = new BgmArchive(bgmTigris);
 async function probeBgmStorage() {
   if (!bgmTigris.config.configured) {
     return {
@@ -118,6 +120,29 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 async function api(req, res, url) {
+  if (url.pathname === "/api/bgm/manifest" && req.method === "GET") {
+    try {
+      const manifest = await bgmArchive.getManifest();
+      const { _entries, ...publicManifest } = manifest;
+      return json(res, 200, publicManifest);
+    } catch (error) {
+      return json(res, error.status || 503, { error: error.message || "อ่านคลัง BGM ไม่สำเร็จ" });
+    }
+  }
+  if (url.pathname === "/api/bgm/track" && req.method === "GET") {
+    try {
+      const track = await bgmArchive.getTrack(url.searchParams.get("name"));
+      res.writeHead(200, {
+        "content-type": track.contentType,
+        "content-length": String(track.size),
+        "cache-control": "public, max-age=3600",
+        "content-disposition": "inline"
+      });
+      return res.end(track.body);
+    } catch (error) {
+      return json(res, error.status || 500, { error: error.message || "โหลดเพลงไม่สำเร็จ" });
+    }
+  }
   if (url.pathname === "/api/health" && req.method === "GET") {
     const supabaseConfigured = Boolean(supabaseUrl && publishableKey && secretKey);
     const tigrisCfg = getTigrisConfig();
