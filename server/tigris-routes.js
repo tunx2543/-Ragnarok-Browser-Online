@@ -104,9 +104,74 @@ export function createTigrisRouter({
   }
 
   return async function handleTigrisRoute(req, res, url) {
-    if (!url.pathname.startsWith("/api/admin/tigris")) return false;
-
     const cfg = tigris.config;
+
+    // Authenticated game clients can read only GRF archives; Tigris credentials stay server-side.
+    if (url.pathname === "/api/storage/objects" && req.method === "GET") {
+      const header = String(req.headers.authorization || "");
+      const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+      const auth = token && authenticateToken ? await authenticateToken(token) : null;
+      if (!auth?.user) {
+        json(res, 401, { error: "กรุณาเข้าสู่ระบบก่อนโหลดไฟล์เกม" });
+        return true;
+      }
+      if (!cfg.configured) {
+        json(res, 503, { error: "ยังไม่ได้ตั้งค่า Tigris Storage" });
+        return true;
+      }
+      const prefix = String(url.searchParams.get("prefix") || "archives/");
+      if (prefix !== "archives/" && !prefix.startsWith("archives/")) {
+        json(res, 400, { error: "อนุญาตให้อ่านเฉพาะโฟลเดอร์ archives/" });
+        return true;
+      }
+      const result = await tigris.listObjects({
+        prefix,
+        continuationToken: url.searchParams.get("continuationToken") || null
+      });
+      json(res, 200, result);
+      return true;
+    }
+
+    if (url.pathname === "/api/storage/range" && req.method === "GET") {
+      const header = String(req.headers.authorization || "");
+      const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+      const auth = token && authenticateToken ? await authenticateToken(token) : null;
+      if (!auth?.user) {
+        json(res, 401, { error: "กรุณาเข้าสู่ระบบก่อนโหลดไฟล์เกม" });
+        return true;
+      }
+      if (!cfg.configured) {
+        json(res, 503, { error: "ยังไม่ได้ตั้งค่า Tigris Storage" });
+        return true;
+      }
+      const key = String(url.searchParams.get("key") || "");
+      const start = Number(url.searchParams.get("start"));
+      const end = Number(url.searchParams.get("end"));
+      if (!key.startsWith("archives/") || !/\\.(grf|gpf)$/i.test(key)) {
+        json(res, 400, { error: "อนุญาตให้อ่านเฉพาะไฟล์ GRF/GPF ใน archives/" });
+        return true;
+      }
+      const result = await tigris.getObjectRange({ key, start, end });
+      res.writeHead(206, {
+        "content-type": "application/octet-stream",
+        "content-length": String(result.contentLength),
+        "content-range": result.contentRange || `bytes ${start}-${end}/${result.contentLength}`,
+        "accept-ranges": "bytes",
+        "cache-control": "private, max-age=300",
+        ...(result.etag ? { etag: result.etag } : {})
+      });
+      if (result.body && typeof result.body.pipe === "function") {
+        result.body.on("error", () => res.destroy());
+        result.body.pipe(res);
+      } else if (result.body?.transformToByteArray) {
+        res.end(Buffer.from(await result.body.transformToByteArray()));
+      } else {
+        res.end();
+      }
+      return true;
+    }
+
+    if (!url.pathname.startsWith("/api/admin/tigris")) return false;
     const configuredPasscode = String(env.ADMIN_UPLOAD_PASSCODE || "").trim();
     const passcodeConfigured = Boolean(configuredPasscode);
 
