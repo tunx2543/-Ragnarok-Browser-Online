@@ -1,0 +1,17 @@
+/*
+ * roBrowserLegacy client configuration template.
+ * Copy into the roBrowserLegacy build as Config.local.js only after replacing
+ * every placeholder with the deployed rAthena and Remote Client values.
+ * Never put Tigris access keys, Supabase secret keys, or database passwords here.
+ */
+window.ROConfig = {
+  address: "RATHENA_LOGIN_HOST",
+  port: 6900,
+  packetver: 20120410,
+  renewal: false,
+  socketProxy: "wss://YOUR-WEBSOCKET-PROXY/ws/",
+  remoteClient: "https://YOUR-PRIVATE-REMOTE-CLIENT/",
+  forceUseAddress: true,
+  skipIntro: true,
+  skipServerList: false
+};
