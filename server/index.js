@@ -15,6 +15,7 @@ import { getTigrisConfig, TigrisMultipartService } from "./tigris-s3.js";
 import { createTigrisRouter } from "./tigris-routes.js";
 import { BgmArchive } from "./bgm-archive.js";
 import { checkTigrisGrfArchives } from "./robrowser-grf-check.js";
+import { TigrisGrfRemoteClient, handleTigrisGrfAssetRequest } from "./robrowser-tigris-remote-client.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -35,6 +36,7 @@ const bgmTigrisConfig = getTigrisConfig({
   AWS_SECRET_ACCESS_KEY: ""
 });
 const grfTigris = new TigrisMultipartService({ config: getTigrisConfig() });
+const roBrowserRemoteClient = new TigrisGrfRemoteClient(grfTigris);
 const bgmTigris = new TigrisMultipartService({ config: bgmTigrisConfig });
 const bgmArchive = new BgmArchive(bgmTigris);
 async function probeBgmStorage() {
@@ -285,6 +287,7 @@ const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; chars
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (await handleTigrisGrfAssetRequest(req, res, url, roBrowserRemoteClient)) return;
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
     const decodedPath = decodeURIComponent(url.pathname);
     const staticRoot = decodedPath === "/robrowser" || decodedPath.startsWith("/robrowser/")
