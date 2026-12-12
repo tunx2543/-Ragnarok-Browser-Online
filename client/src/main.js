@@ -616,8 +616,8 @@ function renderCharacterList() {
     const enterBtn = document.createElement("button");
     enterBtn.type = "button";
     enterBtn.className = "btn-primary small enter-btn";
-    enterBtn.textContent = vfs.mounted ? "Start Game (เข้าสู่เกม)" : "เลือก GRF ก่อน";
-    enterBtn.disabled = !vfs.mounted;
+    enterBtn.textContent = "เข้าสู่เกม";
+    enterBtn.disabled = false;
     enterBtn.addEventListener("click", () => enterWorld(ch.id));
 
     const delBtn = document.createElement("button");
