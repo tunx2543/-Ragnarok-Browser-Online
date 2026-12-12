@@ -294,13 +294,13 @@ const server = http.createServer(async (req, res) => {
       const host = String(req.headers.host || "").replace(/[^a-zA-Z0-9.:-]/g, "");
       const origin = host ? `${protocol}://${host}` : "";
       const wsOrigin = origin ? origin.replace(/^http/, "ws") : "";
-      const publicAddress = String(process.env.RATHENA_PUBLIC_ADDRESS || "").trim();
-      const loginPort = Number(process.env.RATHENA_LOGIN_PORT || 6900);
-      const packetverRaw = Number(process.env.RATHENA_PACKETVER || 20120410);
+      const publicAddress = String(process.env.RO_PUBLIC_HOST || process.env.RATHENA_PUBLIC_ADDRESS || "").trim();
+      const loginPort = Number(process.env.RO_LOGIN_PORT || process.env.RATHENA_LOGIN_PORT || 6900);
+      const packetverRaw = Number(process.env.RO_PACKETVER || process.env.RATHENA_PACKETVER || 20120410);
       const packetver = Number.isInteger(packetverRaw) && packetverRaw >= 20030000 && packetverRaw <= 20301231 ? packetverRaw : 20120410;
-      const renewal = String(process.env.RATHENA_RENEWAL || "false").toLowerCase() === "true";
+      const renewal = String(process.env.RO_RENEWAL || process.env.RATHENA_RENEWAL || "false").toLowerCase() === "true";
       const servers = publicAddress && Number.isInteger(loginPort) && loginPort > 0 && loginPort <= 65535 ? [{
-        display: process.env.RATHENA_SERVER_NAME || "Ragnarok Online",
+        display: process.env.RO_SERVER_NAME || process.env.RATHENA_SERVER_NAME || "Ragnarok Online",
         desc: "Official game server",
         address: publicAddress,
         port: loginPort,
