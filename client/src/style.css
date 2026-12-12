@@ -1536,3 +1536,80 @@ button:disabled {
   .ro-bgm-controls { gap: 5px; }
   .ro-bgm-controls input { width: 54px; }
 }
+
+
+/* Game-style login landing page */
+.shell {
+  width: min(100% - 24px, 1120px);
+  justify-content: center;
+  padding-top: max(18px, env(safe-area-inset-top));
+}
+.topbar {
+  justify-content: center;
+  border-bottom: 0;
+  padding: 18px 0 8px;
+}
+.brand { justify-content: center; text-align: left; }
+.brand-mark {
+  width: 58px; height: 58px; border-radius: 14px; font-size: 23px;
+  box-shadow: 0 0 28px #d9b66b35, inset 0 0 18px #d9b66b18;
+}
+.brand strong {
+  font-family: Georgia, serif; font-size: clamp(19px, 4vw, 27px);
+  letter-spacing: .3px; color: #f6dfab; text-shadow: 0 2px 12px #000;
+}
+.brand small { font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; }
+.top-tabs { display: none; }
+.launcher-grid { grid-template-columns: minmax(0, 520px); justify-content: center; gap: 14px; }
+.archive-card { display: none; }
+.auth-card {
+  width: 100%; padding: clamp(20px, 5vw, 34px); gap: 20px;
+  border: 1px solid #c7a45d88; border-radius: 14px;
+  background: linear-gradient(145deg, #22283aee, #111722f5 58%, #1d1b20f5);
+  box-shadow: 0 22px 70px #0009, inset 0 1px #f5dfaa20;
+  position: relative; overflow: hidden;
+}
+.auth-card::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 3px;
+  background: linear-gradient(90deg, transparent, #f0d28e, #a87932, transparent);
+}
+.auth-card .card-head { text-align: center; }
+.auth-card .eyebrow { letter-spacing: 3px; color: #d9b66b; }
+.auth-card h2 {
+  margin: 10px 0 4px; font-family: Georgia, serif;
+  font-size: clamp(25px, 6vw, 34px); color: #f7e6bf; text-shadow: 0 2px 10px #000;
+}
+#auth-env-note { text-align: center; max-width: 440px; margin: 0 auto; }
+#supabase-auth-form, #local-auth-form { gap: 14px; }
+#supabase-auth-form label, #local-auth-form label { gap: 8px; color: #e8d9b7; font-size: 13px; }
+#supabase-auth-form input, #local-auth-form input {
+  min-height: 48px; padding: 12px 14px; border: 1px solid #9c8356;
+  border-radius: 7px; background: #090e18; font-size: 15px;
+}
+#supabase-auth-form input:focus, #local-auth-form input:focus {
+  outline: 2px solid #d9b66b88; border-color: #e7c77e;
+}
+#supabase-auth-form .actions { display: grid; grid-template-columns: 1.25fr 1fr; margin-top: 5px; }
+#supabase-auth-form button, #local-auth-form button { min-height: 48px; font-size: 14px; }
+#supabase-auth-form .btn-primary, #local-auth-form .btn-primary {
+  color: #21190d; background: linear-gradient(#f1d58e, #bd9147);
+  border-color: #f5dfaa; box-shadow: 0 3px 12px #0005;
+}
+#supabase-auth-form .btn-secondary { color: #f0d9a4; background: #252c3c; }
+#auth-message { text-align: center; min-height: 20px; font-size: 13px; }
+.lobby-footer { display: none; }
+.shell:has(#char-lobby:not([hidden])) { justify-content: flex-start; }
+.shell:has(#char-lobby:not([hidden])) .top-tabs { display: flex; }
+.shell:has(#char-lobby:not([hidden])) .archive-card { display: flex; }
+.shell:has(#char-lobby:not([hidden])) .launcher-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 820px) {
+  .shell:has(#char-lobby:not([hidden])) .launcher-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .shell { width: min(100% - 20px, 520px); }
+  .topbar { padding-top: 12px; }
+  .brand { gap: 9px; }
+  .brand-mark { width: 48px; height: 48px; font-size: 19px; }
+  .brand small { font-size: 8px; letter-spacing: .8px; }
+  #supabase-auth-form .actions { grid-template-columns: 1fr; }
+}
