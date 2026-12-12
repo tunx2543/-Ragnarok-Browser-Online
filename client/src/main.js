@@ -567,6 +567,24 @@ document.querySelector("#supabase-auth-form").addEventListener("submit", async e
   ws.authenticate({ token: data.session.access_token });
 });
 
+document.querySelector("#create-profile").addEventListener("change", event => {
+  document.querySelector("#sb-signup").hidden = !event.target.checked;
+});
+document.querySelector("#profile-edit").addEventListener("click", () => {
+  setAuthMessage("โปรไฟล์นี้ใช้บัญชีผู้เล่นที่กรอกในช่อง ID");
+});
+document.querySelector("#launcher-exit").addEventListener("click", () => {
+  document.querySelector("#sb-email").value = "";
+  document.querySelector("#sb-password").value = "";
+  document.querySelector("#create-profile").checked = false;
+  document.querySelector("#sb-signup").hidden = true;
+  setAuthMessage("ออกจากหน้าล็อกอินแล้ว สามารถปิดแท็บนี้ได้");
+});
+document.querySelector("#launcher-exit-local").addEventListener("click", () => {
+  document.querySelector("#local-username").value = "";
+  setAuthMessage("สามารถปิดแท็บนี้เพื่อออกจากเกมได้");
+});
+
 document.querySelector("#sb-signup").addEventListener("click", async () => {
   if (!supabase) return;
   const email = document.querySelector("#sb-email").value.trim();
