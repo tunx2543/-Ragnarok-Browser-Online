@@ -1,14 +1,7 @@
-
 {
   "name": "Ragnarok Browser rAthena Lab",
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-  "privileged": true,
-  "init": true,
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {
-      "version": "latest",
-      "moby": true
-    },
     "ghcr.io/devcontainers/features/node:1": {
       "version": "22"
     }
