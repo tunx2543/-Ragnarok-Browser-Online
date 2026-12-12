@@ -14,6 +14,9 @@ import { GameWorldServer } from "./game-world.js";
 import { getTigrisConfig, TigrisMultipartService } from "./tigris-s3.js";
 import { createTigrisRouter } from "./tigris-routes.js";
 import { BgmArchive } from "./bgm-archive.js";
+import { checkTigrisGrfArchives } from "./robrowser-grf-check.js";
+import { TigrisGrfRemoteClient, handleTigrisGrfAssetRequest } from "./robrowser-tigris-remote-client.js";
+import { attachRathenaWebSocketProxy } from "./robrowser-ws-proxy.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -33,6 +36,8 @@ const bgmTigrisConfig = getTigrisConfig({
   AWS_ACCESS_KEY_ID: "",
   AWS_SECRET_ACCESS_KEY: ""
 });
+const grfTigris = new TigrisMultipartService({ config: getTigrisConfig() });
+const roBrowserRemoteClient = new TigrisGrfRemoteClient(grfTigris);
 const bgmTigris = new TigrisMultipartService({ config: bgmTigrisConfig });
 const bgmArchive = new BgmArchive(bgmTigris);
 async function probeBgmStorage() {
@@ -120,6 +125,22 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 async function api(req, res, url) {
+  if (url.pathname === "/api/robrowser/grf-check" && req.method === "GET") {
+    const auth = await authenticate(req);
+    if (!auth?.user) return json(res, 401, { error: "กรุณาเข้าสู่ระบบก่อนตรวจสอบไฟล์เกม" });
+    if (!grfTigris.config.configured) {
+      return json(res, 503, { error: "ยังไม่ได้ตั้งค่า Tigris GRF bucket", configured: false });
+    }
+    try {
+      const result = await checkTigrisGrfArchives(grfTigris);
+      return json(res, 200, result);
+    } catch (error) {
+      return json(res, error.status || 502, {
+        error: "ตรวจสอบ GRF จาก Tigris ไม่สำเร็จ",
+        code: error?.name || "StorageError"
+      });
+    }
+  }
   if (url.pathname === "/api/bgm/manifest" && req.method === "GET") {
     try {
       const manifest = await bgmArchive.getManifest();
@@ -263,18 +284,70 @@ async function api(req, res, url) {
   }
   return json(res, 404, { error: "Not found" });
 }
-const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".json":"application/json; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webp":"image/webp", ".woff2":"font/woff2", ".ico":"image/x-icon" };
+const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".json":"application/json; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webp":"image/webp", ".woff2":"font/woff2", ".ico":"image/x-icon", ".webmanifest":"application/manifest+json", ".wasm":"application/wasm", ".mp3":"audio/mpeg", ".ogg":"audio/ogg", ".wav":"audio/wav" };
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (url.pathname === "/robrowser/Config.local.js" && req.method === "GET") {
+      const forwardedProto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+      const protocol = forwardedProto === "http" ? "http" : "https";
+      const host = String(req.headers.host || "").replace(/[^a-zA-Z0-9.:-]/g, "");
+      const origin = host ? `${protocol}://${host}` : "";
+      const wsOrigin = origin ? origin.replace(/^http/, "ws") : "";
+      const publicAddress = String(process.env.RO_PUBLIC_HOST || process.env.RATHENA_PUBLIC_ADDRESS || "").trim();
+      const loginPort = Number(process.env.RO_LOGIN_PORT || process.env.RATHENA_LOGIN_PORT || 6900);
+      const packetverRaw = Number(process.env.RO_PACKETVER || process.env.RATHENA_PACKETVER || 20120410);
+      const packetver = Number.isInteger(packetverRaw) && packetverRaw >= 20030000 && packetverRaw <= 20301231 ? packetverRaw : 20120410;
+      const renewal = String(process.env.RO_RENEWAL || process.env.RATHENA_RENEWAL || "false").toLowerCase() === "true";
+      const servers = publicAddress && Number.isInteger(loginPort) && loginPort > 0 && loginPort <= 65535 ? [{
+        display: process.env.RO_SERVER_NAME || process.env.RATHENA_SERVER_NAME || "Ragnarok Online",
+        desc: "Official game server",
+        address: publicAddress,
+        port: loginPort,
+        version: 25,
+        langtype: 12,
+        packetver,
+        renewal,
+        socketProxy: wsOrigin + "/ws/",
+        worldMapSettings: { episode: 12 },
+        packetKeys: false,
+        adminList: []
+      }] : [];
+      const config = {
+        servers,
+        remoteClient: origin + "/",
+        skipIntro: true,
+        skipServerList: servers.length === 1,
+        development: false,
+        saveFiles: true
+      };
+      res.writeHead(200, {
+        "content-type": "text/javascript; charset=utf-8",
+        "cache-control": "no-store"
+      });
+      res.end("window.ROConfigLocal = " + JSON.stringify(config) + ";");
+      return;
+    }
+    if (await handleTigrisGrfAssetRequest(req, res, url, roBrowserRemoteClient)) return;
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
-    const candidate = path.resolve(root, `.${decodeURIComponent(url.pathname)}`);
-    if (!candidate.startsWith(root + path.sep) && candidate !== root) return json(res, 403, { error: "Forbidden" });
+    const decodedPath = decodeURIComponent(url.pathname);
+    const staticRoot = decodedPath === "/robrowser" || decodedPath.startsWith("/robrowser/")
+      ? path.join(root, "robrowser")
+      : root;
+    const relativePath = staticRoot === root ? decodedPath : decodedPath.slice("/robrowser".length);
+    const candidate = path.resolve(staticRoot, `.${relativePath}`);
+    if (!candidate.startsWith(staticRoot + path.sep) && candidate !== staticRoot) return json(res, 403, { error: "Forbidden" });
     let file = candidate;
     try { if ((await stat(file)).isDirectory()) file = path.join(file, "index.html"); }
-    catch { file = path.join(root, "index.html"); }
+    catch {
+      if (staticRoot !== root) return json(res, 404, { error: "roBrowserLegacy build not found. Run npm run build:robrowser." });
+      file = path.join(root, "index.html");
+    }
     const content = await readFile(file);
-    res.writeHead(200, { "content-type": mime[path.extname(file)] || "application/octet-stream" });
+    res.writeHead(200, {
+      "content-type": mime[path.extname(file)] || "application/octet-stream",
+      "cache-control": staticRoot === root ? "no-cache" : "public, max-age=3600"
+    });
     res.end(content);
   } catch (error) {
     json(res, 500, { error: "Internal server error" });
@@ -294,5 +367,6 @@ const gameWorld = new GameWorldServer({
   }
 });
 gameWorld.attach(server);
+attachRathenaWebSocketProxy(server);
 
 server.listen(port, "0.0.0.0", () => console.log(`Ragnarok Browser Online API & WebSocket Gateway listening on :${port}`));
