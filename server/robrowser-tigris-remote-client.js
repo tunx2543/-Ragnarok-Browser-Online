@@ -114,6 +114,17 @@ export class TigrisGrfRemoteClient {
     return this.indexPromise;
   }
 
+  async searchFiles(patternSource) {
+    await this._ensureIndex();
+    let pattern;
+    try {
+      pattern = new RegExp(String(patternSource || ".*").slice(0, 512), "i");
+    } catch {
+      throw new Error("Invalid remote-client search expression");
+    }
+    return Array.from(this.index.keys()).filter(name => pattern.test(name));
+  }
+
   async getAsset(requestPath) {
     await this._ensureIndex();
     const normalized = normalizeRemoteAssetPath(requestPath);
@@ -149,11 +160,92 @@ export class TigrisGrfRemoteClient {
   }
 }
 
+async function readRequestBody(req, maxBytes) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) throw new Error("Request body too large");
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+function sendAsset(res, requestPath, asset) {
+  const extension = "." + (requestPath.split(".").pop() || "").toLowerCase();
+  res.writeHead(200, {
+    "content-type": MIME_TYPES[extension] || "application/octet-stream",
+    "content-length": String(asset.length),
+    "cache-control": "public, max-age=86400",
+    "access-control-allow-origin": "*"
+  });
+  res.end(asset);
+}
+
+/**
+ * Implements the roBrowserLegacy RemoteClient HTTP contract:
+ * - POST / with form field "filter" for GRF file-name searches
+ * - GET /data/... for individual files
+ * - POST /batch with JSON { files: [...] } for grouped asset requests
+ */
 export async function handleTigrisGrfAssetRequest(req, res, url, remoteClient) {
-  if (req.method !== "GET" || !url.pathname.startsWith("/data/")) return false;
+  const pathname = url.pathname;
+  if (req.method === "POST" && pathname === "/") {
+    try {
+      const body = await readRequestBody(req, 4096);
+      const params = new URLSearchParams(body);
+      const files = await remoteClient.searchFiles(params.get("filter") || ".*");
+      res.writeHead(200, {
+        "content-type": "text/plain; charset=iso-8859-1",
+        "cache-control": "no-store",
+        "access-control-allow-origin": "*"
+      });
+      res.end(files.join("\n"));
+    } catch (error) {
+      console.error("roBrowser GRF search failed:", error?.message || error);
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end("GRF search failed");
+    }
+    return true;
+  }
+
+  if (req.method === "POST" && pathname === "/batch") {
+    try {
+      const body = await readRequestBody(req, 128 * 1024);
+      const input = JSON.parse(body || "{}");
+      if (!Array.isArray(input.files) || input.files.length > 20) {
+        res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify({ error: "Batch must contain between 1 and 20 file paths" }));
+        return true;
+      }
+      const results = {};
+      let totalBytes = 0;
+      for (const rawPath of input.files) {
+        if (typeof rawPath !== "string" || rawPath.length > 512) continue;
+        const asset = await remoteClient.getAsset(rawPath);
+        if (!asset) continue;
+        totalBytes += asset.length;
+        if (totalBytes > 8 * 1024 * 1024) break;
+        results[rawPath.replace(/\\/g, "/")] = asset.toString("base64");
+      }
+      res.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "access-control-allow-origin": "*"
+      });
+      res.end(JSON.stringify(results));
+    } catch (error) {
+      console.error("roBrowser GRF batch request failed:", error?.message || error);
+      res.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      res.end(JSON.stringify({ error: "GRF batch request failed" }));
+    }
+    return true;
+  }
+
+  if (req.method !== "GET" || !pathname.startsWith("/data/")) return false;
   let requestPath;
   try {
-    requestPath = decodeURIComponent(url.pathname.slice(1));
+    requestPath = decodeURIComponent(pathname.slice(1));
   } catch {
     res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
     res.end("Invalid asset path");
@@ -166,14 +258,7 @@ export async function handleTigrisGrfAssetRequest(req, res, url, remoteClient) {
       res.end("GRF asset not found");
       return true;
     }
-    const extension = "." + (requestPath.split(".").pop() || "").toLowerCase();
-    res.writeHead(200, {
-      "content-type": MIME_TYPES[extension] || "application/octet-stream",
-      "content-length": String(asset.length),
-      "cache-control": "public, max-age=86400",
-      "access-control-allow-origin": "*"
-    });
-    res.end(asset);
+    sendAsset(res, requestPath, asset);
   } catch (error) {
     console.error("roBrowser GRF asset request failed:", error?.message || error);
     res.writeHead(503, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
