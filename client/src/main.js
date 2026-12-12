@@ -84,31 +84,47 @@ app.innerHTML = `
 
         <!-- Step 2: Account & Character Select -->
         <article class="card auth-card">
-          <div class="card-head">
-            <p class="eyebrow">WELCOME TO MIDGARD</p>
-            <h2>เข้าสู่ระบบเกม</h2>
-            <p id="auth-env-note" class="muted"></p>
+          <div class="launcher-brand" aria-label="Ragnarok Launcher">
+            <div class="launcher-logo">Ragnarok</div>
+            <div class="launcher-subtitle">LAUNCHER</div>
           </div>
-
-          <!-- Supabase Auth Form -->
-          <form id="supabase-auth-form" class="form-stack" hidden>
-            <label>อีเมล<input id="sb-email" type="email" autocomplete="email" required placeholder="player@example.com" /></label>
-            <label>รหัสผ่าน<input id="sb-password" type="password" autocomplete="current-password" minlength="8" required placeholder="อย่างน้อย 8 ตัวอักษร" /></label>
-            <div class="actions">
-              <button type="submit" id="sb-login" class="btn-primary">เข้าสู่ระบบ</button>
-              <button type="button" id="sb-signup" class="btn-secondary">สมัครสมาชิก</button>
+          <div class="launcher-window">
+            <div class="launcher-window-title"><span class="window-dot"></span> LogOn <span class="window-close">−</span></div>
+            <div class="card-head launcher-heading">
+              <p class="eyebrow">WELCOME TO MIDGARD</p>
+              <h2>เข้าสู่ระบบเกม</h2>
+              <p id="auth-env-note" class="muted"></p>
             </div>
-          </form>
 
-          <!-- Local Standalone Login Form (when Supabase is not configured) -->
-          <form id="local-auth-form" class="form-stack" hidden>
-            <label>ชื่อบัญชีผู้เล่น (Local Server Mode)
-              <input id="local-username" type="text" maxlength="20" required value="Adventurer" placeholder="ชื่อผู้เล่นภาษาอังกฤษหรือตัวเลข" />
-            </label>
-            <div class="actions">
-              <button type="submit" class="btn-primary">เชื่อมต่อ Game Server (/ws)</button>
-            </div>
-          </form>
+            <!-- Supabase Auth Form -->
+            <form id="supabase-auth-form" class="form-stack launcher-form" hidden>
+              <div class="launcher-profile-row">
+                <label for="login-profile">Profile</label>
+                <select id="login-profile" aria-label="Profile"><option>Default</option></select>
+                <button type="button" id="profile-edit" class="btn-secondary">edit</button>
+              </div>
+              <label class="launcher-field"><span>ID</span><input id="sb-email" type="email" autocomplete="username" required placeholder="อีเมลบัญชีผู้เล่น" /></label>
+              <label class="launcher-field"><span>Password</span><input id="sb-password" type="password" autocomplete="current-password" minlength="8" required placeholder="รหัสผ่าน" /></label>
+              <div class="launcher-actions">
+                <label class="launcher-create-profile"><input id="create-profile" type="checkbox" /> Crear un perfil nuevo</label>
+                <button type="submit" id="sb-login" class="btn-primary">login</button>
+                <button type="button" id="sb-signup" class="btn-secondary" hidden>create</button>
+                <button type="button" id="launcher-exit" class="btn-secondary">exit</button>
+              </div>
+            </form>
+
+            <!-- Local Standalone Login Form (when Supabase is not configured) -->
+            <form id="local-auth-form" class="form-stack launcher-form" hidden>
+              <div class="launcher-profile-row"><label>Profile</label><select aria-label="Profile"><option>Local</option></select><button type="button" class="btn-secondary" disabled>edit</button></div>
+              <label class="launcher-field"><span>ID</span><input id="local-username" type="text" maxlength="20" required value="Adventurer" placeholder="Player ID" /></label>
+              <label class="launcher-field"><span>Password</span><input type="password" disabled placeholder="Local mode does not use a password" /></label>
+              <div class="launcher-actions">
+                <label class="launcher-create-profile"><input type="checkbox" disabled /> Crear un perfil nuevo</label>
+                <button type="submit" class="btn-primary">login</button>
+                <button type="button" id="launcher-exit-local" class="btn-secondary">exit</button>
+              </div>
+            </form>
+          </div>
 
           <p id="auth-message" class="status-msg" role="status"></p>
 
