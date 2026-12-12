@@ -39,7 +39,7 @@ await cp(built, output, { recursive: true });
 await writeFile(path.join(output, "Config.local.js"), `/* Runtime-safe starter config. No credentials are embedded. */
 window.ROConfigLocal = {
   servers: [],
-  remoteClient: ""
+  remoteClient: window.location.origin + "/"
 };
 `);
 console.log("roBrowserLegacy client copied to dist/robrowser");
