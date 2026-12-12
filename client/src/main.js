@@ -666,9 +666,18 @@ function ensureEngineAndHud() {
   }
 }
 
-function enterWorld(charId) {
+async function enterWorld(charId) {
+  // Player flow: silently retry the shared GRF library; never ask players to pick files.
   if (!vfs.mounted) {
-    setAuthMessage("กรุณาเลือกไฟล์ data.grf หรือ official_data.grf ด้านซ้ายก่อนเข้าโลก 3 มิติ", true);
+    const status = document.querySelector("#ro-library-status");
+    setAuthMessage("กำลังเชื่อมต่อคลังไฟล์เกมอัตโนมัติ...");
+    if (status) status.textContent = "กำลังค้นหา GRF บน Tigris Storage...";
+    await loadPersistentAssetLibrary();
+  }
+  if (!vfs.mounted) {
+    const detail = document.querySelector("#tigris-archive-status")?.textContent ||
+      "ไม่พบ data.grf หรือ official_data.grf ในคลังเกม";
+    setAuthMessage("ยังเข้าเกมไม่ได้: " + detail + " กรุณาแจ้ง GM ให้ตรวจคลังไฟล์เกม", true);
     return;
   }
   ensureEngineAndHud();
