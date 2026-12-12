@@ -38,7 +38,7 @@ app.innerHTML = `
     <section class="tab-pane" data-pane="play">
       <div class="launcher-grid">
         <!-- Step 1: GRF Files & Cache -->
-        <article class="card">
+        <article class="card archive-card">
           <div class="card-head">
             <p class="eyebrow">01 · CLIENT ARCHIVES (LOCAL OR TIGRIS)</p>
             <h2>ไฟล์ต้นฉบับ GRF จากเครื่อง หรือ Tigris Storage</h2>
@@ -83,10 +83,10 @@ app.innerHTML = `
         </article>
 
         <!-- Step 2: Account & Character Select -->
-        <article class="card">
+        <article class="card auth-card">
           <div class="card-head">
-            <p class="eyebrow">02 · ACCOUNT &amp; CHARACTERS</p>
-            <h2>เข้าสู่ระบบและเลือกตัวละคร</h2>
+            <p class="eyebrow">WELCOME TO MIDGARD</p>
+            <h2>เข้าสู่ระบบเกม</h2>
             <p id="auth-env-note" class="muted"></p>
           </div>
 
