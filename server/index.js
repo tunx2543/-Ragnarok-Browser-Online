@@ -16,6 +16,7 @@ import { createTigrisRouter } from "./tigris-routes.js";
 import { BgmArchive } from "./bgm-archive.js";
 import { checkTigrisGrfArchives } from "./robrowser-grf-check.js";
 import { TigrisGrfRemoteClient, handleTigrisGrfAssetRequest } from "./robrowser-tigris-remote-client.js";
+import { attachRathenaWebSocketProxy } from "./robrowser-ws-proxy.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
 const port = Number(process.env.PORT || 3000);
@@ -287,6 +288,46 @@ const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; chars
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (url.pathname === "/robrowser/Config.local.js" && req.method === "GET") {
+      const forwardedProto = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+      const protocol = forwardedProto === "http" ? "http" : "https";
+      const host = String(req.headers.host || "").replace(/[^a-zA-Z0-9.:-]/g, "");
+      const origin = host ? `${protocol}://${host}` : "";
+      const wsOrigin = origin ? origin.replace(/^http/, "ws") : "";
+      const publicAddress = String(process.env.RATHENA_PUBLIC_ADDRESS || "").trim();
+      const loginPort = Number(process.env.RATHENA_LOGIN_PORT || 6900);
+      const packetverRaw = Number(process.env.RATHENA_PACKETVER || 20120410);
+      const packetver = Number.isInteger(packetverRaw) && packetverRaw >= 20030000 && packetverRaw <= 20301231 ? packetverRaw : 20120410;
+      const renewal = String(process.env.RATHENA_RENEWAL || "false").toLowerCase() === "true";
+      const servers = publicAddress && Number.isInteger(loginPort) && loginPort > 0 && loginPort <= 65535 ? [{
+        display: process.env.RATHENA_SERVER_NAME || "Ragnarok Online",
+        desc: "Official game server",
+        address: publicAddress,
+        port: loginPort,
+        version: 25,
+        langtype: 12,
+        packetver,
+        renewal,
+        socketProxy: wsOrigin + "/ws/",
+        worldMapSettings: { episode: 12 },
+        packetKeys: false,
+        adminList: []
+      }] : [];
+      const config = {
+        servers,
+        remoteClient: origin + "/",
+        skipIntro: true,
+        skipServerList: servers.length === 1,
+        development: false,
+        saveFiles: true
+      };
+      res.writeHead(200, {
+        "content-type": "text/javascript; charset=utf-8",
+        "cache-control": "no-store"
+      });
+      res.end("window.ROConfigLocal = " + JSON.stringify(config) + ";");
+      return;
+    }
     if (await handleTigrisGrfAssetRequest(req, res, url, roBrowserRemoteClient)) return;
     if (url.pathname.startsWith("/api/")) return await api(req, res, url);
     const decodedPath = decodeURIComponent(url.pathname);
@@ -326,5 +367,6 @@ const gameWorld = new GameWorldServer({
   }
 });
 gameWorld.attach(server);
+attachRathenaWebSocketProxy(server);
 
 server.listen(port, "0.0.0.0", () => console.log(`Ragnarok Browser Online API & WebSocket Gateway listening on :${port}`));
