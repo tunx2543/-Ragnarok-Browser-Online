@@ -41,7 +41,7 @@ test("implements roBrowser remote-client filter POST", async () => {
   const body = "filter=" + encodeURIComponent("^data/.*\\.spr$");
   assert.equal(await handleTigrisGrfAssetRequest(request("POST", body), res, new URL("https://game.test/"), remote), true);
   assert.equal(res.status, 200);
-  assert.equal(res.body, "data/sprite/a.spr\\ndata/sprite/b.spr");
+  assert.equal(res.body, "data/sprite/a.spr\ndata/sprite/b.spr");
 });
 
 test("implements roBrowser remote-client batch POST", async () => {
