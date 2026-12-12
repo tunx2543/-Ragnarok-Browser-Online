@@ -3,6 +3,7 @@
   "name": "Ragnarok Browser rAthena Lab",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
   "privileged": true,
+  "init": true,
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {
       "version": "latest",
