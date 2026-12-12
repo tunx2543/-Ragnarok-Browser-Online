@@ -17,12 +17,11 @@ export function attachRathenaWebSocketProxy(httpServer, {
   allowedOrigins = (process.env.RATHENA_PROXY_ORIGINS || "").split(",").map(value => value.trim()).filter(Boolean)
 } = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false });
-  const allowedPorts = configuredGamePorts();
 
   httpServer.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url || "/", "http://localhost");
     if (!url.pathname.startsWith("/ws/")) return;
-    const port = parseRathenaProxyPath(url.pathname, allowedPorts);
+    const port = parseRathenaProxyPath(url.pathname);
     if (!port) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       socket.destroy();
