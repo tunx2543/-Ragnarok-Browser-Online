@@ -1,6 +1,8 @@
+
 {
-  "name": "Ragnarok Browser + rAthena Lab",
+  "name": "Ragnarok Browser rAthena Lab",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "privileged": true,
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {
       "version": "latest",
@@ -13,7 +15,7 @@
   "forwardPorts": [3000],
   "portsAttributes": {
     "3000": {
-      "label": "Ragnarok Browser Client + WebSocket Gateway",
+      "label": "Ragnarok Browser Client WebSocket Gateway",
       "onAutoForward": "notify"
     }
   },
